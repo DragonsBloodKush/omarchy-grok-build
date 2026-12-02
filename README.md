@@ -1,6 +1,6 @@
 # Grok Build for Omarchy
 
-Install, update and launch [Grok Build](https://x.ai/build) (xAI's terminal coding agent, the `grok` command) from your Omarchy bar, the Omarchy menu and a keyboard shortcut.
+A small unofficial helper. [Grok Build](https://x.ai/build) (xAI's `grok` CLI) does the work; this just makes it easier to open and check on from Omarchy.
 
 This is an unofficial community plugin. It is not made or endorsed by xAI. Grok Build and Grok are xAI's.
 
@@ -126,7 +126,7 @@ All three are free in Omarchy's defaults (Omarchy uses `SUPER+K`, `SUPER+ALT+K` 
 Grok Build has two things that sound alike:
 
 - The **Agents Window** is xAI's *desktop app* (an editor-style GUI, installed from a `.deb`/`.rpm`/AppImage; a separate download, signed in with the same account). It has no command-line switch in `grok` and is not something this plugin installs or starts: installing it needs root (a package repository), which this plugin never asks for.
-- The **Agent Dashboard** is built into `grok` itself: `grok dashboard` opens a terminal view of all your sessions (Needs input / Working / Idle, grouped by state or folder), with a *+ New Agent* button, a dispatch box, *Open Previous*, a worktree toggle and a peek panel to answer an agent without opening it. This is the "agents view" this plugin opens by default. It runs on Linux, needs nothing beyond your normal Grok sign-in and uses the same usage pool as the chat.
+- The **Agent Dashboard** is built into `grok` itself: `grok dashboard` opens a terminal view of all your sessions (Needs input / Working / Idle, grouped by state or folder), with a *+ New Agent* button, a dispatch box, *Open Previous*, a worktree toggle and a peek panel to answer an agent without opening it. This is the "agents view" this plugin opens by default. It runs on Linux and needs nothing beyond your normal Grok sign-in. For plans and limits, see xAI's own [Grok Build docs](https://docs.grok.com/build/overview).
 
 The dashboard takes no arguments, so a prompt or `--continue` passed to `open` uses the chat view. There is no flag to pre-fill the dispatch box or to turn the worktree toggle on. On open, the cursor starts on + New Agent. The dispatch box is focused only when you have no agents; when you do, the list is focused and typing moves into the box. The worktree toggle starts *off* each time (Grok does not store it; turn it on in the dashboard when you want it, or use the optional background form below, which defaults to Auto in a new worktree). The dashboard is skipped (plain chat) when your `grok` has no `dashboard` command or when you switched it off in Grok (`[dashboard] enabled = false` in `~/.grok/config.toml`, or `GROK_AGENT_DASHBOARD=0`).
 
