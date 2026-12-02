@@ -1,0 +1,6 @@
+#!/bin/bash
+# test stub: records its invocation
+printf '%s' "xdg-terminal-exec" >>"${STUB_LOG:-/dev/null}"
+for a in "$@"; do printf ' [%s]' "$a" >>"${STUB_LOG:-/dev/null}"; done
+printf '\n' >>"${STUB_LOG:-/dev/null}"
+exit 0

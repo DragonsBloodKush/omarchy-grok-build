@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "id": "puna1.grok-build",
+  "name": "Grok Build",
+  "version": "0.1.0",
+  "author": "puna1",
+  "license": "MIT",
+  "homepage": "https://x.ai/build",
+  "description": "Install, update and launch Grok Build (xAI's terminal coding agent) from the Omarchy bar, menu and a keybinding. Checksum-verified install, no root.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Grok Build",
+    "description": "Shows whether Grok Build is installed or has an update. Click to open it in your terminal, right-click to manage it.",
+    "category": "AI",
+    "aliases": [
+      "grok",
+      "xai",
+      "agent",
+      "coding agent"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "showVersion": false,
+      "checkForUpdates": true,
+      "checkIntervalHours": 6
+    },
+    "schema": [
+      {
+        "key": "showVersion",
+        "type": "boolean",
+        "label": "Show version next to the icon",
+        "defaultValue": false,
+        "description": "Horizontal bars only. The tooltip always shows the version."
+      },
+      {
+        "key": "checkForUpdates",
+        "type": "boolean",
+        "label": "Check for updates",
+        "defaultValue": true,
+        "description": "Asks x.ai/cli (HTTPS) which version is current. One tiny request per interval; nothing is sent about you."
+      },
+      {
+        "key": "checkIntervalHours",
+        "type": "integer",
+        "label": "Update check interval (hours)",
+        "min": 1,
+        "max": 72,
+        "step": 1,
+        "defaultValue": 6,
+        "description": "How often to look for a new Grok Build release."
+      }
+    ]
+  }
+}

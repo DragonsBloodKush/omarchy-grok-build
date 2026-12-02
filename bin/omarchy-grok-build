@@ -1,0 +1,446 @@
+#!/bin/bash
+
+# omarchy-grok-build: manage and launch Grok Build (xAI's terminal coding agent, `grok`).
+#
+#   omarchy-grok-build                 interactive manager
+#   omarchy-grok-build open [args]     open `grok` in the default Omarchy terminal
+#   omarchy-grok-build install|update  install or update Grok Build (idempotent, no root)
+#   omarchy-grok-build status [--json] installed / latest version, integration state
+#   omarchy-grok-build login           sign in (browser, or --device-auth)
+#   omarchy-grok-build integrate       add the menu entries and keybinding (asks first)
+#   omarchy-grok-build unintegrate     remove them again
+#   omarchy-grok-build uninstall       unintegrate, disable the bar icon, optionally remove grok
+#   omarchy-grok-build doctor          check the setup
+#
+# Nothing here runs as root. See README.md.
+
+set -uo pipefail
+
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+PLUGIN_DIR=$(dirname "$(dirname "$SELF")")
+FETCH="$PLUGIN_DIR/lib/grokfetch.py"
+INTEGRATE="$PLUGIN_DIR/lib/integrate.py"
+VERSION=$(jq -r '.version // "unknown"' "$PLUGIN_DIR/manifest.json" 2>/dev/null || echo unknown)
+PLUGIN_ID=$(jq -r '.id // empty' "$PLUGIN_DIR/manifest.json" 2>/dev/null || true)
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy-grok-build"
+LATEST_CACHE="$STATE_DIR/latest.json"
+VERSION_CACHE="$STATE_DIR/version-cache"
+CHANNEL="${GROK_BUILD_CHANNEL:-stable}"
+CHECK_HOURS="${GROK_BUILD_CHECK_HOURS:-6}"
+DEFAULT_KEYS="SUPER + SHIFT + K"
+
+die() {
+  echo "omarchy-grok-build: $*" >&2
+  exit 1
+}
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+need_tools() {
+  have python3 || die "python3 is required"
+  have jq || die "jq is required"
+}
+
+notify() {
+  if have omarchy-notification-send; then
+    omarchy-notification-send "Grok Build" "$1" >/dev/null 2>&1 || true
+  else
+    echo "$1" >&2
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Locating grok
+# ---------------------------------------------------------------------------
+find_grok() {
+  local candidate
+  if [[ -n ${GROK_BIN:-} && -x ${GROK_BIN} ]]; then
+    echo "$GROK_BIN"
+    return 0
+  fi
+  for candidate in "${GROK_BUILD_HOME:-$HOME/.grok}/bin/grok" "$HOME/.local/bin/grok"; do
+    if [[ -x $candidate ]]; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  candidate=$(command -v grok 2>/dev/null) && [[ -n $candidate ]] && {
+    echo "$candidate"
+    return 0
+  }
+  [[ -x /usr/bin/grok ]] && {
+    echo /usr/bin/grok
+    return 0
+  }
+  return 1
+}
+
+# managed = installed by this plugin / xAI's installer under ~/.grok; package = pacman; other.
+grok_source() {
+  local bin real
+  bin=$(find_grok) || {
+    echo none
+    return
+  }
+  real=$(readlink -f "$bin")
+  case "$real" in
+  "${GROK_BUILD_HOME:-$HOME/.grok}"/*) echo managed ;;
+  *)
+    if have pacman && pacman -Qo "$real" >/dev/null 2>&1; then echo package; else echo other; fi
+    ;;
+  esac
+}
+
+# `grok --version` costs a process start of a 200 MB binary; cache by mtime+size.
+grok_version() {
+  local bin real stamp cached
+  bin=$(find_grok) || return 1
+  real=$(readlink -f "$bin")
+  stamp=$(stat -c '%Y:%s' "$real" 2>/dev/null) || return 1
+  if [[ -r $VERSION_CACHE ]]; then
+    cached=$(cat "$VERSION_CACHE")
+    if [[ ${cached%% *} == "$stamp" ]]; then
+      echo "${cached#* }"
+      return 0
+    fi
+  fi
+  local v
+  v=$("$real" --version </dev/null 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._]+)?' | head -1)
+  [[ -n $v ]] || return 1
+  mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR" 2>/dev/null
+  echo "$stamp $v" >"$VERSION_CACHE"
+  echo "$v"
+}
+
+# Latest published version, cached for CHECK_HOURS so a bar widget can poll cheaply.
+latest_version() {
+  local mode=$1 now ts latest
+  now=$(date +%s)
+  if [[ -r $LATEST_CACHE ]]; then
+    ts=$(jq -r '.checkedAt // 0' "$LATEST_CACHE" 2>/dev/null || echo 0)
+    latest=$(jq -r '.latest // empty' "$LATEST_CACHE" 2>/dev/null || true)
+    if [[ $mode == no-check ]] || ((now - ts < CHECK_HOURS * 3600)); then
+      [[ -n $latest ]] && echo "$latest"
+      return 0
+    fi
+  elif [[ $mode == no-check ]]; then
+    return 0
+  fi
+  latest=$(python3 "$FETCH" latest --channel "$CHANNEL" 2>/dev/null) || return 0
+  mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR" 2>/dev/null
+  jq -n --arg latest "$latest" --argjson at "$now" '{latest:$latest, checkedAt:$at}' >"$LATEST_CACHE"
+  echo "$latest"
+}
+
+version_gt() { # is $1 newer than $2 ?
+  [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1) == "$1" ]]
+}
+
+# ---------------------------------------------------------------------------
+# status
+# ---------------------------------------------------------------------------
+cmd_status() {
+  need_tools
+  local json=0 mode=check
+  while (($#)); do
+    case $1 in
+    --json) json=1 ;;
+    --check) mode=check ;;
+    --no-check) mode=no-check ;;
+    *) die "status: unknown option $1" ;;
+    esac
+    shift
+  done
+
+  local bin="" version="" source latest="" update=false logged=false integ
+  source=$(grok_source)
+  if bin=$(find_grok); then version=$(grok_version || true); else bin=""; fi
+  latest=$(latest_version "$mode" || true)
+  [[ -n $version && -n $latest ]] && version_gt "$latest" "$version" && update=true
+  [[ -s ${GROK_HOME:-$HOME/.grok}/auth.json ]] && logged=true # existence only; the file is never read
+  integ=$(python3 "$INTEGRATE" status 2>/dev/null || echo '{}')
+
+  if ((json)); then
+    jq -n \
+      --arg bin "$bin" --arg version "$version" --arg latest "$latest" --arg source "$source" \
+      --arg id "$PLUGIN_ID" --arg plugin "$VERSION" --arg channel "$CHANNEL" \
+      --argjson update "$update" --argjson logged "$logged" --argjson integ "$integ" \
+      '{pluginId:$id, pluginVersion:$plugin, installed:($bin != ""), binary:$bin, source:$source,
+        version:(if $version == "" then null else $version end),
+        latest:(if $latest == "" then null else $latest end), channel:$channel,
+        updateAvailable:$update, signedIn:$logged, integration:$integ}'
+    return 0
+  fi
+
+  echo "Grok Build"
+  if [[ -z $bin ]]; then
+    echo "  installed : no  (run: omarchy-grok-build install)"
+  else
+    echo "  installed : ${version:-unknown version}  ($bin, $source)"
+  fi
+  echo "  latest    : ${latest:-unknown}$([[ $update == true ]] && echo '  <- update available')"
+  echo "  signed in : $logged"
+  echo "  menu      : $(jq -r 'if .menu then "yes" else "no" end' <<<"$integ")"
+  echo "  keybinding: $(jq -r 'if .keybinding then "yes (" + .keys + ")" else "no" end' <<<"$integ")"
+}
+
+# ---------------------------------------------------------------------------
+# open / install / update / login
+# ---------------------------------------------------------------------------
+cmd_open() {
+  local bin
+  if ! bin=$(find_grok); then
+    notify "Grok Build isn't installed yet. Installing it now."
+    have omarchy-launch-floating-terminal-with-presentation || die "Grok Build is not installed; run: omarchy-grok-build install"
+    exec omarchy-launch-floating-terminal-with-presentation "$(printf '%q' "$SELF") install"
+  fi
+  # Agents refuse to remember trust for $HOME, so a keypress from $HOME starts in the work folder.
+  [[ $PWD == "$HOME" && -d $HOME/Work ]] && cd "$HOME/Work" || true
+  if have omarchy-launch-tui; then
+    exec omarchy-launch-tui --app-id=org.omarchy.grok --title="Grok Build" "$bin" "$@"
+  elif have xdg-terminal-exec; then
+    exec xdg-terminal-exec "$bin" "$@"
+  fi
+  die "no terminal launcher found (omarchy-launch-tui / xdg-terminal-exec)"
+}
+
+cmd_install() { # also `update`
+  need_tools
+  local force=() checkonly=0 source
+  while (($#)); do
+    case $1 in
+    --force) force=(--force) ;;
+    --check) checkonly=1 ;;
+    *) die "install: unknown option $1" ;;
+    esac
+    shift
+  done
+  source=$(grok_source)
+  case $source in
+  package)
+    echo "Grok Build is installed from a package (pacman), so the package manager keeps it current."
+    echo "Update it with: omarchy update"
+    return 0
+    ;;
+  other)
+    echo "Grok Build is installed outside ~/.grok ($(find_grok)); leaving it alone."
+    echo "Update it the way you installed it, or with: grok update"
+    return 0
+    ;;
+  esac
+
+  if ((checkonly)); then
+    python3 "$FETCH" check --channel "$CHANNEL"
+    return $?
+  fi
+
+  python3 "$FETCH" install --channel "$CHANNEL" "${force[@]}"
+  local rc=$?
+  rm -f "$LATEST_CACHE" "$VERSION_CACHE"
+  if ((rc == 0)); then
+    echo
+    echo "Next: run 'omarchy-grok-build login' (or just open Grok Build) to sign in."
+  fi
+  return $rc
+}
+
+cmd_login() {
+  local bin
+  bin=$(find_grok) || die "Grok Build is not installed; run: omarchy-grok-build install"
+  if [[ -t 0 && -t 1 ]]; then
+    exec "$bin" login "$@"
+  fi
+  have omarchy-launch-floating-terminal-with-presentation || die "run 'grok login' in a terminal"
+  exec omarchy-launch-floating-terminal-with-presentation "$(printf '%q ' "$bin" login "$@")"
+}
+
+# ---------------------------------------------------------------------------
+# integrate / unintegrate / uninstall
+# ---------------------------------------------------------------------------
+confirm() { # confirm "question"
+  if have gum && [[ -t 0 && -t 1 ]]; then
+    gum confirm "$1"
+  else
+    local reply
+    read -r -p "$1 [y/N] " reply
+    [[ $reply =~ ^[Yy] ]]
+  fi
+}
+
+cmd_integrate() {
+  need_tools
+  local what=all keys="$DEFAULT_KEYS" force=() yes=0
+  while (($#)); do
+    case $1 in
+    menu | keybinding | all) what=$1 ;;
+    --keys)
+      keys=${2:?--keys needs a value}
+      shift
+      ;;
+    --force) force=(--force) ;;
+    --yes | -y) yes=1 ;;
+    *) die "integrate: unknown option $1" ;;
+    esac
+    shift
+  done
+  if ((!yes)); then
+    echo "This will edit your own Omarchy config, between marker lines, and nothing else:"
+    [[ $what != keybinding ]] && echo "  menu       -> ~/.config/omarchy/extensions/omarchy-menu.jsonc  (Trigger > Grok Build, Update > Grok Build)"
+    [[ $what != menu ]] && echo "  keybinding -> ~/.config/hypr/bindings.lua  ($keys)"
+    echo "A copy of each file is saved first. Undo any time with: omarchy-grok-build unintegrate"
+    confirm "Apply?" || {
+      echo "Nothing changed."
+      return 0
+    }
+  fi
+  python3 "$INTEGRATE" add "$what" --keys "$keys" "${force[@]}" || return $?
+  if [[ $what != menu ]] && have hyprctl; then
+    hyprctl reload >/dev/null 2>&1 || true
+  fi
+}
+
+cmd_unintegrate() {
+  need_tools
+  python3 "$INTEGRATE" remove "${1:-all}" || return $?
+  have hyprctl && hyprctl reload >/dev/null 2>&1 || true
+}
+
+cmd_uninstall() {
+  need_tools
+  local remove_grok=0 yes=0
+  while (($#)); do
+    case $1 in
+    --remove-grok) remove_grok=1 ;;
+    --yes | -y) yes=1 ;;
+    *) die "uninstall: unknown option $1" ;;
+    esac
+    shift
+  done
+  if ((!yes)); then
+    echo "This removes the menu entries and keybinding this plugin added, and hides its bar icon."
+    ((remove_grok)) && echo "It also removes the Grok Build program this plugin installed (never your sign-in, settings or sessions in ~/.grok)."
+    confirm "Continue?" || {
+      echo "Nothing changed."
+      return 0
+    }
+  fi
+  python3 "$INTEGRATE" remove all || true
+  if ((remove_grok)); then
+    if [[ $(grok_source) == managed ]]; then
+      python3 "$FETCH" remove >/dev/null && echo "Removed the managed Grok Build binary (credentials and sessions in ~/.grok were kept)."
+    else
+      echo "Grok Build was not installed by this plugin; left alone."
+    fi
+  fi
+  rm -f "$LATEST_CACHE" "$VERSION_CACHE"
+  have hyprctl && hyprctl reload >/dev/null 2>&1 || true
+  if [[ -n $PLUGIN_ID ]] && have omarchy; then
+    omarchy plugin disable "$PLUGIN_ID" >/dev/null 2>&1 && echo "Bar icon hidden (plugin disabled)."
+  fi
+  echo
+  echo "To delete the plugin itself:  omarchy plugin remove ${PLUGIN_ID:-<plugin-id>}"
+}
+
+# ---------------------------------------------------------------------------
+# doctor
+# ---------------------------------------------------------------------------
+path_has_local_bin() { [[ :$PATH: == *":$HOME/.local/bin:"* ]]; }
+
+cmd_doctor() {
+  local bad=0 bin
+  check() { # check "label" command...
+    local label=$1
+    shift
+    if "$@" >/dev/null 2>&1; then printf '  ok   %s\n' "$label"; else
+      printf '  FAIL %s\n' "$label"
+      bad=1
+    fi
+  }
+  echo "omarchy-grok-build $VERSION"
+  check "python3 present" have python3
+  check "jq present" have jq
+  check "gum present (interactive menu)" have gum
+  check "omarchy-launch-tui present (Omarchy terminal launcher)" have omarchy-launch-tui
+  if bin=$(find_grok); then
+    echo "  ok   grok found: $bin ($(grok_version || echo '?'), $(grok_source))"
+    check "the .local/bin folder is on PATH" path_has_local_bin
+  else
+    echo "  --   grok not installed yet (run: omarchy-grok-build install)"
+  fi
+  check "x.ai/cli reachable over HTTPS" python3 "$FETCH" latest --channel "$CHANNEL"
+  return $bad
+}
+
+# ---------------------------------------------------------------------------
+# interactive manager
+# ---------------------------------------------------------------------------
+pause() {
+  echo
+  read -r -p "Press Enter to continue " _ || true
+}
+
+cmd_menu() {
+  need_tools
+  have gum || die "the interactive manager needs gum (included with Omarchy); use the sub-commands instead (omarchy-grok-build --help)"
+  local choice integ has_menu has_bind keys
+  while true; do
+    clear
+    cmd_status --no-check
+    echo
+    integ=$(python3 "$INTEGRATE" status 2>/dev/null || echo '{}')
+    has_menu=$(jq -r '.menu' <<<"$integ")
+    has_bind=$(jq -r '.keybinding' <<<"$integ")
+    local items=("Open Grok Build" "Install / update Grok Build" "Sign in (grok login)")
+    [[ $has_bind == true ]] && items+=("Remove keybinding") || items+=("Add keybinding ($DEFAULT_KEYS)")
+    [[ $has_menu == true ]] && items+=("Remove menu entries") || items+=("Add menu entries")
+    items+=("Check setup (doctor)" "Quit")
+    choice=$(printf '%s\n' "${items[@]}" | gum choose --header "Grok Build") || return 0
+    case $choice in
+    "Open Grok Build") cmd_open ;;
+    "Install / update"*)
+      cmd_install
+      pause
+      ;;
+    "Sign in"*) cmd_login ;;
+    "Add keybinding"*)
+      keys=$(gum input --value "$DEFAULT_KEYS" --header "Key combination") || continue
+      cmd_integrate keybinding --keys "$keys"
+      pause
+      ;;
+    "Remove keybinding") cmd_unintegrate keybinding; pause ;;
+    "Add menu entries") cmd_integrate menu; pause ;;
+    "Remove menu entries") cmd_unintegrate menu; pause ;;
+    "Check setup"*) cmd_doctor; pause ;;
+    *) return 0 ;;
+    esac
+  done
+}
+
+usage() {
+  sed -n '3,15p' "$SELF" | sed 's/^# \{0,1\}//'
+}
+
+main() {
+  local cmd=${1:-menu}
+  shift || true
+  case $cmd in
+  menu | manage) cmd_menu "$@" ;;
+  open | launch) cmd_open "$@" ;;
+  install | update) cmd_install "$@" ;;
+  status) cmd_status "$@" ;;
+  login) cmd_login "$@" ;;
+  integrate | setup) cmd_integrate "$@" ;;
+  unintegrate) cmd_unintegrate "$@" ;;
+  uninstall) cmd_uninstall "$@" ;;
+  doctor) cmd_doctor "$@" ;;
+  version | --version) echo "omarchy-grok-build $VERSION" ;;
+  -h | --help | help) usage ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+  esac
+}
+
+main "$@"
