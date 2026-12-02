@@ -1,0 +1,21 @@
+{
+  "tooltip.loading": "Grok Build",
+  "tooltip.notInstalled": "Grok Build is not installed\nClick: install   Right-click: manage",
+  "tooltip.title": "Grok Build %1",
+  "tooltip.agentsRunning": {
+    "one": "%1 agent running",
+    "other": "%1 agents running"
+  },
+  "tooltip.agentsDispatched": " (%1 dispatched)",
+  "tooltip.noAgents": "No agents running",
+  "tooltip.waiting": {
+    "one": "%1 agent waiting for you",
+    "other": "%1 agents waiting for you"
+  },
+  "tooltip.waitingOff": "Waiting count off (manager: Add waiting-count hook)",
+  "tooltip.tokensToday": "%1 tokens today",
+  "tooltip.updateManaged": "Update available: %1",
+  "tooltip.updatePackaged": "Update available: %1 (via your package manager)",
+  "tooltip.notSignedIn": "Not signed in yet",
+  "tooltip.hints": "Click: agents   Middle-click: dispatch   Right-click: manage"
+}

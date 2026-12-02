@@ -7,10 +7,11 @@
 #                                      focused terminal's folder; `--chat` or open_view=chat
 #                                      gives the plain chat (--dir D, --home, --pick; extra
 #                                      args go to grok and imply the chat view)
-#   omarchy-grok-build dispatch        a small window asks for a task, a project and what Grok
-#                                      may change, then runs it in the background; a
-#                                      notification says when it is done
-#                                      (--task T, --dir D, --mode read|worktree|edit)
+#   omarchy-grok-build dispatch        open Grok's agents view (`grok dashboard`) with the
+#                                      dispatch box ready, in the focused terminal's folder
+#                                      (`--form` or dispatch_ui=form: the gum window + a
+#                                      headless background run; --task/--dir/--mode too)
+#                                      (--task T, --dir D, --mode read|worktree|auto|auto-edit|edit)
 #   omarchy-grok-build resume [ID]     reopen a recent Grok session in its folder
 #   omarchy-grok-build jobs            recent dispatched tasks
 #   omarchy-grok-build agents [--json] running / waiting agents and today's tokens
@@ -389,30 +390,33 @@ pick_project() { # pick_project "prompt" -> folder
 
 is_git_repo() { git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1; }
 
-mode_row() { # mode_row read|worktree|edit
+mode_row() { # mode_row read|worktree|auto|auto-edit|edit
   case $1 in
-  read) printf '%s\n' $'\xef\x81\xae\tRead-only\tLooks and reports. Edits and commands are refused.\tread' ;;
+  auto) printf '%s\n' $'\xef\x80\xa8\tAuto in a new git worktree\tGrok\'s Auto mode decides what is safe. Your checkout stays as is.\tauto' ;;
+  auto-edit) printf '%s\n' $'\xef\x80\xa8\tAuto in place\tGrok\'s Auto mode decides what is safe. Edits stay in the project.\tauto-edit' ;;
   worktree) printf '%s\n' $'\xee\x9c\xa5\tEdit in a new git worktree\tYour checkout stays as is. Other commands are refused.\tworktree' ;;
+  read) printf '%s\n' $'\xef\x81\xae\tRead-only\tLooks and reports. Edits and commands are refused.\tread' ;;
   edit) printf '%s\n' $'\xef\x81\x84\tEdit files in place\tSandboxed to the project. Other commands are refused.\tedit' ;;
   esac
 }
 
 # Prints a permission mode. rc 1 = cancelled, 2 = no UI available.
-# Worktree is the default and is listed first. If the folder is not a git
-# repo, worktree is omitted, a notification explains why, and the picker
-# offers in-place or read-only even when dispatch_ask_mode=no.
+# Auto in a new worktree is the default and is listed first. If the folder is
+# not a git repo, worktree modes are omitted, a notification explains why, and
+# the picker offers Auto in place, in-place edit, or read-only (even when
+# dispatch_ask_mode=no).
 pick_dispatch_mode() { # pick_dispatch_mode dir [preferred]
   local dir=$1 preferred=${2:-} ask rows=() m header seen=" " git=0
   is_git_repo "$dir" && git=1
-  [[ -n $preferred ]] || preferred=$(cfg dispatch_mode worktree)
-  case $preferred in read | worktree | edit) ;; *) preferred="worktree" ;; esac
+  [[ -n $preferred ]] || preferred=$(cfg dispatch_mode auto)
+  case $preferred in read | worktree | auto | auto-edit | edit) ;; *) preferred="auto" ;; esac
   ask=$(cfg dispatch_ask_mode yes)
 
-  if ((git == 0)) && [[ $preferred == worktree ]]; then
+  if ((git == 0)) && [[ $preferred == worktree || $preferred == auto ]]; then
     [[ ${FORM:-0} == 1 ]] || notify "That folder isn't a git repository" \
-      "${dir/#$HOME/\~} — a new worktree isn't available. Choose to edit in place, or stay read-only."
+      "${dir/#$HOME/\~} — a new worktree isn't available. Choose Auto in place, edit in place, or stay read-only."
     interactive && echo "Note: ${dir/#$HOME/\~} isn't a git repository, so a new worktree isn't available." >&2
-    preferred="read"
+    if [[ $preferred == auto ]]; then preferred="auto-edit"; else preferred="read"; fi
     ask=yes
   fi
 
@@ -421,9 +425,14 @@ pick_dispatch_mode() { # pick_dispatch_mode dir [preferred]
     return 0
   fi
 
-  for m in "$preferred" worktree read edit; do
+  if ((git)); then
+    order=("$preferred" auto worktree read edit)
+  else
+    order=("$preferred" auto-edit read edit)
+  fi
+  for m in "${order[@]}"; do
     [[ $seen == *" $m "* ]] && continue
-    ((git == 0)) && [[ $m == worktree ]] && continue
+    ((git == 0)) && [[ $m == worktree || $m == auto ]] && continue
     seen+="$m "
     rows+=("$(mode_row "$m")")
   done
@@ -494,6 +503,8 @@ form_other_folder() { # prints an existing folder; non-zero = cancelled
 form_confirm() { # form_confirm task dir mode
   local mode_label
   case $3 in
+  auto) mode_label="Auto in a new git worktree (Grok's safety check decides; checkout stays untouched)" ;;
+  auto-edit) mode_label="Auto in place (Grok's safety check decides; edits stay in the project)" ;;
   worktree) mode_label="Edit in a new git worktree (your checkout stays untouched)" ;;
   edit) mode_label="Edit files in place (sandboxed to the project)" ;;
   *) mode_label="Read-only (looks and reports)" ;;
@@ -534,7 +545,7 @@ cmd_dispatch() {
       shift
       ;;
     --mode)
-      mode=${2:?--mode needs read, worktree or edit}
+      mode=${2:?--mode needs read, worktree, auto, auto-edit or edit}
       shift
       ;;
     --form) FORM=1 ;;
@@ -556,12 +567,25 @@ cmd_dispatch() {
     return 0
   fi
 
-  local asked=0 hdr_project="Grok Build: pick a project"
-  if [[ $FORM != 1 ]] && [[ -z $task || -z $dir || -z $mode ]] && have gum; then
-    if interactive; then
-      FORM=1
-    elif [[ $(cfg dispatch_ui window) == window ]] && have omarchy-launch-tui; then
-      launch_dispatch_window "${args[@]}" # a window with a form; this process ends here
+  local asked=0 hdr_project="Grok Build: pick a project" ui
+  if [[ $FORM != 1 ]]; then
+    ui=$(cfg dispatch_ui dashboard)
+    [[ $ui == window ]] && ui=form # 0.3.0 name
+    if [[ $ui == form ]]; then
+      if interactive && have gum; then
+        FORM=1
+      elif [[ -z $task || -z $dir || -z $mode ]] && have omarchy-launch-tui; then
+        launch_dispatch_window "${args[@]}"
+      fi
+    elif [[ $ui != menu && -z $task ]]; then
+      # Default: Grok's own agents view, dispatch box already focused (no flag can
+      # pre-arm its worktree toggle; Grok starts it off and does not store it).
+      if [[ -n $dir ]]; then cmd_open --agents --dir "$dir"
+      else cmd_open --agents
+      fi
+      return
+    elif [[ -n $task && ( -z $dir || -z $mode ) ]] && ! interactive && have omarchy-launch-tui && have gum; then
+      launch_dispatch_window "${args[@]}"
     fi
   fi
   if [[ $FORM == 1 ]]; then
@@ -598,7 +622,7 @@ cmd_dispatch() {
   fi
   [[ -d $dir ]] || die "not a folder: $dir"
 
-  if [[ -z $mode ]] || { [[ $mode == worktree ]] && ! is_git_repo "$dir"; }; then
+  if [[ -z $mode ]] || { [[ $mode == worktree || $mode == auto ]] && ! is_git_repo "$dir"; }; then
     asked=1
     [[ $FORM == 1 ]] && form_head "Dispatch a background task  ·  step 3 of 3"
     mode=$(pick_dispatch_mode "$dir" "$mode")
@@ -606,7 +630,7 @@ cmd_dispatch() {
     ((rc == 2)) && in_terminal dispatch --task "$task" --dir "$dir"
     ((rc == 0)) || return 0
   fi
-  case $mode in read | worktree | edit) ;; *) die "unknown mode $mode (read, worktree, edit)" ;; esac
+  case $mode in read | worktree | auto | auto-edit | edit) ;; *) die "unknown mode $mode (read, worktree, auto, auto-edit, edit)" ;; esac
 
   if [[ $FORM == 1 ]] && ((asked)); then
     form_confirm "$task" "$dir" "$mode" || return 0
@@ -675,7 +699,7 @@ cmd_jobs() { # cmd_jobs [--list]
   need_tools
   local line rows=() id list=${1:-}
   while IFS= read -r line; do
-    rows+=("$(jq -r '[(if .status == "running" then "\uf110" elif .status == "done" then "\uf00c" else "\uf00d" end),
+    rows+=("$(jq -r '[(if .status == "running" then "\uf110" elif .status == "done" then "\uf00c" elif .status == "needs-approval" then "\uf256" elif .status == "timeout" then "\uf017" else "\uf00d" end),
       (.project + " · " + .status), (.task | gsub("\\s+"; " ") | .[0:80]), .id] | join("\t")' <<<"$line")")
   done < <(python3 "$JOBS" list --limit 20)
   if ((${#rows[@]} == 0)); then
@@ -936,7 +960,7 @@ cmd_menu() {
     has_bind=$(jq -r '.keybinding' <<<"$integ")
     local has_hooks
     has_hooks=$(jq -r '.hooks' <<<"$integ")
-    local items=("Open Grok Build (agents view)" "Open Grok Build (chat)" "Dispatch a task" "Resume a session" "Dispatched tasks"
+    local items=("Open Grok Build (agents view)" "Open Grok Build (chat)" "Dispatch a task" "Dispatch in the background" "Resume a session" "Dispatched tasks"
       "Install / update Grok Build" "Sign in (grok login)")
     [[ $has_bind == true ]] && items+=("Remove keybindings") || items+=("Add keybindings")
     [[ $has_menu == true ]] && items+=("Remove menu entries") || items+=("Add menu entries")
@@ -947,6 +971,7 @@ cmd_menu() {
     "Open Grok Build (agents view)") (cmd_open --agents --pick) ;;
     "Open Grok Build (chat)") (cmd_open --chat --pick) ;;
     "Dispatch a task") (cmd_dispatch); pause ;;
+    "Dispatch in the background") (cmd_dispatch --form); pause ;;
     "Resume a session") (cmd_resume) ;;
     "Dispatched tasks") (cmd_jobs) ;;
     "Install / update"*)

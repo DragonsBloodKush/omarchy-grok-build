@@ -22,11 +22,23 @@ headless run "a tool call that needs approval is refused unless you pass
                                           edits allowed, but only in a fresh git
                                           worktree under ~/.grok/worktrees; other
                                           commands are refused.
+  auto      --permission-mode auto --worktree=<name> --sandbox workspace
+                                          Grok's Auto mode (a safety-check classifier)
+                                          decides what may run, in a fresh worktree.
+                                          Tools the check escalates are refused
+                                          (a headless run cannot ask). Verified:
+                                          --permission-mode auto is a real flag and
+                                          is wired in headless via default_auto_mode;
+                                          the classifier is on unless [auto_mode]
+                                          enabled = false. Never --always-approve.
+  auto-edit --permission-mode auto --sandbox workspace
+                                          Auto, but edits stay in the project.
   edit      --permission-mode acceptEdits --sandbox workspace
                                           edits allowed in the project itself;
                                           other commands are refused.
 
---always-approve / bypassPermissions is never used.
+--always-approve / bypassPermissions is never used. A tool that still needs
+approval ends the run with exit 0; we label that "needs-approval", not failed.
 """
 from __future__ import annotations
 
@@ -50,6 +62,8 @@ import agents  # noqa: E402
 MODES = {
     "read": {"label": "Read-only", "permission": "default", "sandbox": None, "worktree": False},
     "worktree": {"label": "Edit in a new worktree", "permission": "acceptEdits", "sandbox": "workspace", "worktree": True},
+    "auto": {"label": "Auto in a new worktree", "permission": "auto", "sandbox": "workspace", "worktree": True},
+    "auto-edit": {"label": "Auto in place", "permission": "auto", "sandbox": "workspace", "worktree": False},
     "edit": {"label": "Edit in place", "permission": "acceptEdits", "sandbox": "workspace", "worktree": False},
 }
 GLYPH = "\U000f06a9"  # nf-md-robot, as on the bar
@@ -114,15 +128,15 @@ def start(args) -> int:
     if not os.path.isdir(d):
         raise SystemExit(f"not a folder: {args.dir}")
     if args.mode not in MODES:
-        raise SystemExit(f"unknown mode {args.mode!r} (read, worktree, edit)")
+        raise SystemExit(f"unknown mode {args.mode!r} (read, worktree, auto, auto-edit, edit)")
     task = Path(args.task_file).read_text() if args.task_file != "-" else sys.stdin.read()
     task = task.strip()
     if not task:
         raise SystemExit("empty task")
     if len(task) > MAX_TASK:
         raise SystemExit("task is too long")
-    if args.mode == "worktree" and not agents.git_root(d):
-        raise SystemExit(f"{d} is not in a git repository; pick 'read' or 'edit'")
+    if MODES[args.mode]["worktree"] and not agents.git_root(d):
+        raise SystemExit(f"{d} is not in a git repository; pick 'auto-edit', 'read' or 'edit'")
     grok = os.path.realpath(args.grok)
     if not os.access(grok, os.X_OK):
         raise SystemExit(f"grok not executable: {args.grok}")
@@ -144,7 +158,7 @@ def start(args) -> int:
         "task": task[:300],
         "grok": grok,
         "launcher": os.path.realpath(args.launcher),
-        "worktree": f"omarchy-{job_id[-6:]}" if args.mode == "worktree" else None,
+        "worktree": f"omarchy-{job_id[-6:]}" if MODES[args.mode]["worktree"] else None,
         "status": "starting",
         "startedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
         "createdNs": time.time_ns(),  # orders jobs started within the same second
@@ -193,6 +207,36 @@ def _tail(path: Path, lines: int = 6) -> str:
         return ""
     keep = [ln for ln in text.strip().splitlines() if ln.strip()][-lines:]
     return "\n".join(keep)
+
+
+
+# Grok's headless docs (1.0.98 user-guide/14-headless-mode.md): a tool that needs
+# approval is refused, stderr names it once as
+#   "permission required: <call> was not run, as a headless run cannot ask for approval"
+# and the exit code stays 0. That is a stop, not a crash.
+PERM_RE = re.compile(
+    r"permission required:\s*(.+?)(?:\s+was not run|, as a headless run|\s*$)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def permission_needed(*parts) -> str | None:
+    chunks = []
+    for p in parts:
+        if isinstance(p, Path):
+            try:
+                chunks.append(p.read_text(errors="replace")[:8000])
+            except OSError:
+                pass
+        elif p:
+            chunks.append(str(p))
+    blob = "\n".join(chunks)
+    m = PERM_RE.search(blob)
+    if m:
+        return re.sub(r"\s+", " ", m.group(1)).strip(" .")[:160] or "a tool"
+    if re.search(r"headless run cannot ask|permission required:", blob, re.I):
+        return "a tool"
+    return None
 
 
 def _give_up(jd: Path, job: dict, why: str) -> int:
@@ -253,35 +297,65 @@ def run(jd: Path) -> int:
     result = agents.read_json(jd / "result.json")
     result = result if isinstance(result, dict) else {}
     text = str(result.get("text") or result.get("result") or "").strip()
+    error = str(result.get("message") or result.get("error") or "") or _tail(jd / "stderr.log")
+    needed = permission_needed(text, error, jd / "stderr.log")
     is_error = rc != 0 or result.get("is_error") is True or result.get("type") == "error"
+    if timed_out:
+        status = "timeout"
+    elif needed:
+        status = "needs-approval"  # exit is 0; do not call this a failure
+    elif is_error:
+        status = "failed"
+    else:
+        status = "done"
     usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
     job.update({
-        "status": "timeout" if timed_out else ("failed" if is_error else "done"),
+        "status": status,
         "exitCode": rc,
         "finishedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
         "durationSeconds": int(time.time() - started),
-        "stopReason": result.get("stopReason"),
+        "stopReason": result.get("stopReason") or ("permission_required" if needed else None),
+        "neededApproval": needed,
         "resultCwd": result.get("cwd") if isinstance(result.get("cwd"), str) else None,
         "tokens": agents.count(usage.get("total_tokens")),
     })
     if isinstance(result.get("sessionId"), str) and agents.SAFE_ID.match(result["sessionId"]):
         job["sessionId"] = result["sessionId"]
-    error = str(result.get("message") or result.get("error") or "") or _tail(jd / "stderr.log")
+    if status == "needs-approval":
+        status_line = f"Stopped: needed approval for {needed} (exit {rc}, {job['durationSeconds']}s)"
+        hint = (
+            f"A headless run cannot ask, so that call was not run.\n\n"
+            f"Open the session (`grok --resume {job['sessionId']}`) to continue and approve it."
+        )
+        if not str(job.get("mode") or "").startswith("auto"):
+            hint += " Or dispatch again and pick Auto: Grok's safety check decides what may run (this plugin never uses --always-approve)."
+        else:
+            hint += " Auto already allowed the calls the safety check approved; this one was escalated."
+    else:
+        status_line = f"{status} (exit {rc}, {job['durationSeconds']}s)"
+        hint = ""
     md = [f"# Grok Build: {job['project']}", "",
           f"- Task: {job['task']}",
           f"- Folder: {job.get('resultCwd') or job['dir']}",
-          f"- Mode: {MODES[job['mode']]['label']}",
+          f"- Mode: {MODES.get(job['mode'], {}).get('label') or job['mode']}",
           f"- Session: {job['sessionId']}  (resume: grok --resume {job['sessionId']})",
-          f"- Status: {job['status']} (exit {rc}, {job['durationSeconds']}s)", ""]
-    md += [text] if text else ["(no answer)", "", "```", error, "```"]
+          f"- Status: {status_line}", ""]
+    if hint:
+        md += [hint, ""]
+    md += [text] if text else (["(no answer)", "", "```", error, "```"] if error else ["(no answer)"])
     fd = os.open(jd / "result.md", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:
         fh.write("\n".join(md) + "\n")
     _write_json(jd / "job.json", job)
-    if job["status"] == "done":
+    if status == "done":
         notify(job, f"Grok finished: {job['project']}", text or "Done.", "normal")
-    elif job["status"] == "timeout":
+    elif status == "timeout":
         notify(job, f"Grok timed out: {job['project']}", f"Stopped after {seconds // 60 or 1} min. {text}", "normal")
+    elif status == "needs-approval":
+        notify(job, f"Grok stopped: {job['project']}",
+               f"Needed approval for {needed}. Open the session to approve it"
+               + ("" if str(job.get("mode") or "").startswith("auto") else ", or dispatch again with Auto")
+               + ".", "normal")
     else:
         notify(job, f"Grok task failed: {job['project']}", error or f"exit code {rc}", "critical")
     return 0

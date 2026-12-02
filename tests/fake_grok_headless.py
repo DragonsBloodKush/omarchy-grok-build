@@ -58,6 +58,11 @@ if "FAIL" in prompt:
     print(json.dumps({"type": "error", "message": "Couldn't start session: simulated failure"}))
     print("Error: simulated failure", file=sys.stderr)
     sys.exit(1)
+if "PERMISSION" in prompt:
+    # Grok 1.0.98 headless: exit 0, is_error true, this line once on stderr.
+    print("permission required: Execute whoami was not run, as a headless run cannot ask for approval", file=sys.stderr)
+    result(stop="end_turn", text="I tried to inspect the environment.", err=True)
+    sys.exit(0)
 if "SLEEP" in prompt:
     n = int(prompt.split("SLEEP", 1)[1].split()[0])
     for _ in range(n * 10):

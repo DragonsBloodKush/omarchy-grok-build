@@ -2,8 +2,8 @@
 
 Install, update and launch [Grok Build](https://x.ai/build) — xAI's terminal coding agent, the `grok` command — from your Omarchy bar, the Omarchy menu and a keyboard shortcut.
 
-- **Quick dispatch**: <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> opens a small floating window with a step-by-step form (multi-line task, project, what Grok may change, confirm) and runs Grok Build headless in the background — in a fresh git worktree by default. A notification tells you when it is done; click it to open the session.
-- **Agents view by default**: <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> opens Grok Build's own agents dashboard (`grok dashboard`: all your sessions, what each is doing, a dispatch box) in the folder of the terminal you are looking at. Prefer the plain chat? `open_view=chat`.
+- **Dispatch in Grok's own UI**: <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> (or middle-click) opens the same agents view with the dispatch box already focused, in the folder of the terminal you are looking at. The optional background form (`dispatch_ui=form`) is still there if you want a headless run.
+- **Agents view by default**: <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> opens Grok Build's own agents dashboard (`grok dashboard`: all your sessions, what each is doing, a dispatch box) in that same folder. Prefer the plain chat? `open_view=chat`.
 - **One-click resume**: <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> lists your recent Grok sessions and reopens the one you pick in its project folder.
 - **Live bar status** (optional, a normal Omarchy bar widget): how many Grok agents are running, how many wait for you, and today's tokens — read from Grok's own files every few seconds, no network. Dim while Grok Build is not installed, accent-coloured while an update is available or an agent waits for you. Click to open, middle-click to dispatch, right-click for the manager.
 - **Omarchy menu** entries *Trigger → Grok Build*, *Grok Build: Dispatch*, *Grok Build: Resume* and *Update → Grok Build* (added only when you ask).
@@ -43,7 +43,7 @@ No other packages are installed. No sudo or pkexec is required, and none is ever
 | You do | What happens |
 | --- | --- |
 | <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> / click the bar icon / *Trigger → Grok Build* | Grok Build's **agents view** (`grok dashboard`, see below) opens in your default terminal (via `omarchy-launch-tui`, window class `org.omarchy.grok`) **in the folder of the focused terminal** (the folder its shell is in, the same rule Omarchy uses to open new terminals in the current folder). No terminal focused: `$HOME`, or a project picker if you set `open_fallback=picker`. If Grok Build is not installed yet, the installer opens first. `open --chat` (or `open_view=chat`) opens the plain chat instead. |
-| <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> / middle-click / *Grok Build: Dispatch* | Quick dispatch, see below. |
+| <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> / middle-click / *Grok Build: Dispatch* | The same agents view, dispatch box ready, in the focused terminal's folder. `dispatch_ui=form` (or *Dispatch in the background* in the manager) runs the optional headless form instead. |
 | <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> / *Grok Build: Resume* | Omarchy's menu lists your 20 most recent Grok sessions (title, project, how long ago); the pick reopens with `grok --resume <id>` in that session's folder. |
 | Right-click the icon | The manager: install / update, sign in, dispatch, resume, dispatched tasks, add or remove keybindings, menu entries and the waiting-count hook, check setup. |
 | *Update → Grok Build* | Installs the newest stable release in a floating terminal. |
@@ -54,8 +54,9 @@ Command line (`omarchy-grok-build <command>`):
 open [--agents|--chat] [--dir D|--home|--pick] [-- grok args]
                      open the agents view (or --chat) in the focused terminal's folder
                      (or D / $HOME / a picker)
-dispatch [--task T] [--dir D] [--mode read|worktree|edit]
-                     run a task headless in the background; a window asks for what is missing
+dispatch [--form] [--task T] [--dir D] [--mode read|worktree|auto|auto-edit|edit]
+                     open the agents view with the dispatch box ready (default).
+                     `--form` or dispatch_ui=form: the gum window + a headless run
 resume [SESSION-ID]  reopen a session in its folder (picker without an id)
 jobs [--list]        recent dispatched tasks (pick one to open it)
 agents [--json]      running / waiting agents and today's tokens
@@ -85,26 +86,30 @@ Grok Build has two things that sound alike:
 - The **Agents Window** is xAI's *desktop app* (an editor-style GUI, installed from a `.deb`/`.rpm`/AppImage; a separate download, signed in with the same account). It has no command-line switch in `grok` and is not something this plugin installs or starts: installing it needs root (a package repository), which this plugin never asks for.
 - The **Agent Dashboard** is built into `grok` itself: `grok dashboard` opens a terminal view of all your sessions (Needs input / Working / Idle, grouped by state or folder), with a *+ New Agent* button, a dispatch box, *Resume Session*, a worktree toggle and a peek panel to answer an agent without opening it. This is the "agents view" this plugin opens by default. It runs on Linux, needs nothing beyond your normal Grok sign-in and uses the same usage pool as the chat.
 
-The dashboard takes no arguments, so a prompt or `--continue` passed to `open` uses the chat view. It is skipped automatically (plain chat) when your `grok` has no `dashboard` command or when you switched it off in Grok (`[dashboard] enabled = false` in `~/.grok/config.toml`, or `GROK_AGENT_DASHBOARD=0`). The dashboard's own worktree toggle starts *off* each time (Grok does not store it); for edits in a worktree use Quick dispatch below, which defaults to it.
+The dashboard takes no arguments, so a prompt or `--continue` passed to `open` uses the chat view. There is also no flag or setting to pre-arm its worktree toggle or pre-fill the dispatch box: the box is already the default focus, and the worktree toggle starts *off* each time (Grok does not store it; turn it on in the dashboard when you want it, or use the optional background form below, which defaults to Auto in a new worktree). It is skipped automatically (plain chat) when your `grok` has no `dashboard` command or when you switched it off in Grok (`[dashboard] enabled = false` in `~/.grok/config.toml`, or `GROK_AGENT_DASHBOARD=0`).
 
 ## Quick dispatch
 
-Press <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> (or middle-click the bar icon, or *Grok Build: Dispatch* in the Omarchy menu). A small floating Omarchy terminal opens with a form made with `gum`, so it takes your theme's colours:
+Press <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> (or middle-click the bar icon, or *Grok Build: Dispatch*). That opens Grok's **agents view** in the folder of the terminal you are looking at, with the dispatch box already focused — the same UI as the open key, so you stay in Grok. Type the task there, turn on the worktree toggle if you want it, and start the agent.
+
+The gum form and a headless background run are opt-in: set `dispatch_ui=form`, run `omarchy-grok-build dispatch --form`, or pick *Dispatch in the background* in the manager. `dispatch_ui=menu` keeps Omarchy's one-line prompt. `dispatch_ui=window` is accepted as a synonym for `form` (the 0.3.0 name). Anything given on the command line (`--task`, `--dir`, `--mode`) is not asked again; with all three it starts a headless run straight away.
+
+The form is a small floating Omarchy terminal, made with `gum`, so it takes your theme's colours:
 
 1. **What should Grok do?** A multi-line text area with an example. The keys for new line and submit are shown under it (they differ between `gum` versions).
 2. **Which project?** A filter list: the folder of the terminal you came from first, then git repositories you used Grok in recently, then repositories under `~/Code`, `~/Projects`, `~/src`, `~/Work` and similar (two levels deep; set `project_dirs` to change the list). *Home folder* and *Other folder…* (type a path) are always there.
-3. **What may Grok change?** **Edit in a new git worktree** is listed first and is the default (change it with `dispatch_mode`; skip the question with `dispatch_ask_mode=no`). If the folder is not a git repository the form says so and offers in-place editing or read-only instead; it never fails silently. The plugin **never** passes `--always-approve`.
+3. **What may Grok change?** **Auto in a new git worktree** is listed first and is the default (change it with `dispatch_mode`; skip the question with `dispatch_ask_mode=no`). If the folder is not a git repository the form says so and offers Auto in place, in-place editing or read-only instead; it never fails silently. The plugin **never** passes `--always-approve`.
 4. A summary (task, project, access) and **Start / Cancel**. Ctrl+C cancels at any step; nothing runs until you press Start.
-
-Prefer Omarchy's one-line prompt over a window? Set `dispatch_ui=menu`. Anything given on the command line (`--task`, `--dir`, `--mode`) is not asked again; with all three it starts straight away.
 
 | Choice | Grok flags | What it can do |
 | --- | --- | --- |
-| **Edit in a new git worktree** (default) | `--permission-mode acceptEdits --worktree=omarchy-<id> --sandbox workspace` | Edits files in a fresh worktree under `~/.grok/worktrees/`, so your checkout is untouched. Other commands are refused. |
+| **Auto in a new git worktree** (form default) | `--permission-mode auto --worktree=omarchy-<id> --sandbox workspace` | Grok's Auto mode (a safety-check classifier; on unless you turned `[auto_mode] enabled` off in Grok) decides what may run, in a fresh worktree under `~/.grok/worktrees/`, so your checkout is untouched. Tools the check escalates are refused (a headless run cannot ask). |
+| **Edit in a new git worktree** | `--permission-mode acceptEdits --worktree=omarchy-<id> --sandbox workspace` | Edits files in a fresh worktree. Other commands are refused. |
+| **Auto in place** | `--permission-mode auto --sandbox workspace` | Auto, but edits stay in the project. |
 | **Read-only** | `--permission-mode default` | Reads files and runs Grok's built-in read-only commands, then reports. Every edit or other command is refused. |
 | **Edit files in place** | `--permission-mode acceptEdits --sandbox workspace` | Edits files in the project itself. Other commands are refused. |
 
-Grok runs as `grok -p` would (headless, `--prompt-file`, `--output-format json`, `--no-auto-update`) under its own session id, detached from the terminal, with a time limit (`dispatch_timeout_minutes`, 60 by default; then it is stopped like Ctrl+C). The plugin **never** passes `--always-approve`: in headless mode Grok refuses any tool call that would need your approval, so nothing beyond the chosen mode can happen. The workspace sandbox (Landlock + bubblewrap) keeps edits inside the project; if your kernel or setup cannot provide it, Grok refuses to start and the notification says why — set `dispatch_sandbox=off` to run without it. Project-level Grok config (`.grok/` in the repo) is not trusted by headless runs.
+Grok runs as `grok -p` would (headless, `--prompt-file`, `--output-format json`, `--no-auto-update`) under its own session id, detached from the terminal, with a time limit (`dispatch_timeout_minutes`, 60 by default; then it is stopped like Ctrl+C). The plugin **never** passes `--always-approve`. A tool call that still needs approval is refused, the exit code stays 0, and the result is labelled *Stopped: needed approval for the command* — not *failed (exit 0)* — with a hint to open the session and approve, or to pick Auto. The workspace sandbox (Landlock + bubblewrap) keeps edits inside the project; if your kernel or setup cannot provide it, Grok refuses to start and the notification says why — set `dispatch_sandbox=off` to run without it. Project-level Grok config (`.grok/` in the repo) is not trusted by headless runs.
 
 When it finishes you get a notification with the first lines of the answer. **Click it** (or *Open session*) to reopen the session interactively in Grok Build, in the worktree if one was made; *Show result* opens the full answer in a pager. Failures are critical notifications with Grok's error. `omarchy-grok-build jobs` lists recent tasks; everything lives in `~/.local/state/omarchy-grok-build/jobs/<id>/` (private to you).
 
@@ -132,9 +137,9 @@ Optional, `~/.config/omarchy-grok-build/config`, one `key=value` per line (read 
 open_view=agents            # agents | chat   (what the open key / bar click shows)
 open_fallback=home          # home | picker | work   (no terminal focused)
 project_dirs=~/Code:~/Work  # where the project picker looks for git repos
-dispatch_mode=worktree      # worktree | read | edit (the preselected choice)
+dispatch_mode=auto          # auto | worktree | auto-edit | read | edit (form default)
 dispatch_ask_mode=yes       # no = always use dispatch_mode
-dispatch_ui=window          # window | menu   (the form window or Omarchy's one-line prompt)
+dispatch_ui=dashboard       # dashboard | form | menu   (window is an alias for form)
 dispatch_sandbox=auto       # auto | off | read-only | strict
 dispatch_timeout_minutes=60
 dispatch_model=             # a Grok model id; empty = your default
@@ -211,7 +216,7 @@ Official sources used: the install location and release channels of Grok Build f
 
 ## Updating the plugin
 
-`omarchy plugin update puna1.grok-build` pulls from wherever you added the plugin from, shows the diff and asks first. After an update, run `omarchy-grok-build integrate` once to pick up new menu entries and keybindings (your existing choices are kept).
+`omarchy plugin update puna1.grok-build` pulls from wherever you added the plugin from, shows the diff and asks first. Re-run `omarchy-grok-build integrate` only when the changelog says new menu entries or keybindings were added (your existing choices are kept).
 
 ## Development
 

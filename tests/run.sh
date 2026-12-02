@@ -64,6 +64,7 @@ new_home() {
   export PATH="$T/stubs:$ORIG_PATH"
 }
 ORIG_PATH=$PATH
+unset FAKE_GROK_LOG STUB_NO_DASHBOARD GROK_AGENT_DASHBOARD
 CLI() { "$P/bin/omarchy-grok-build" "$@"; }
 strip_jsonc() { python3 - "$1" <<'PY'
 import json, re, sys
@@ -86,6 +87,11 @@ expect "jobs.py never passes always-approve / bypassPermissions" bash -c "! grep
 expect "manifest.json is valid JSON" jq -e . "$ROOT/manifest.json"
 expect "no symlinks in the repository" bash -c "[[ -z \$(find '$ROOT' -name .git -prune -o -type l -print -quit) ]]"
 expect "entry-point exists and CLI is executable" bash -c "test -f '$ROOT/BarWidget.qml' && test -x '$ROOT/bin/omarchy-grok-build'"
+expect "bar widget ships an English i18n catalog (Omarchy plugin guide)" bash -c "jq -e '.\"tooltip.hints\" and .\"tooltip.agentsRunning\".one' '$ROOT/i18n/en.json' >/dev/null"
+expect "bar widget uses Translations, sanitizes dynamic text, and brace-escapes the icon glyph" bash -c "
+  grep -q 'Commons.Translations' '$ROOT/BarWidget.qml' &&
+  grep -q 'function plain' '$ROOT/BarWidget.qml' &&
+  grep -q '\\u{F06A9}' '$ROOT/BarWidget.qml'"
 if [[ -n ${OMARCHY_SRC:-} && -x $OMARCHY_SRC/bin/omarchy-plugin-validate ]]; then
   expect "omarchy plugin validate (Omarchy's own checker)" "$OMARCHY_SRC/bin/omarchy-plugin-validate" "$ROOT"
 else skp "omarchy-plugin-validate (set OMARCHY_SRC)"; fi
@@ -536,9 +542,16 @@ J=$(last_job); wait_job "$J" >/dev/null; ARGV=$(tail -1 "$FAKE_GROK_LOG")
 expect "worktree mode: acceptEdits + --worktree=omarchy-<id> + --sandbox workspace" bash -c "jq -e '(.argv | join(\" \")) | test(\"--permission-mode acceptEdits\") and test(\"--worktree=omarchy-[0-9a-f]{6}\") and test(\"--sandbox workspace\")' <<<'$ARGV' >/dev/null"
 : >"$STUB_LOG"; CLI job-open "$J" >/dev/null 2>&1
 expect "worktree job opens in the worktree Grok reported (result cwd)" grep -q "cwd=\[$HOME/.grok/worktrees/alpha/omarchy-" "$STUB_LOG"
+CLI dispatch --task "auto please" --dir "$HOME/Code/alpha" --mode auto >/dev/null 2>&1
+J=$(last_job); wait_job "$J" >/dev/null; ARGV=$(tail -1 "$FAKE_GROK_LOG")
+expect "auto mode: --permission-mode auto + --worktree=omarchy-<id> + --sandbox workspace, never --always-approve" bash -c "jq -e '(.argv | join(\" \")) as \$a | (\$a | test(\"--permission-mode auto\")) and (\$a | test(\"--worktree=omarchy-[0-9a-f]{6}\")) and (\$a | test(\"--sandbox workspace\")) and (\$a | test(\"--always-approve|--yolo|bypassPermissions\") | not)' <<<'$ARGV' >/dev/null"
+CLI dispatch --task "auto in place" --dir "$HOME/Code/alpha" --mode auto-edit >/dev/null 2>&1
+J=$(last_job); wait_job "$J" >/dev/null; ARGV=$(tail -1 "$FAKE_GROK_LOG")
+expect "auto-edit: --permission-mode auto, sandbox, no worktree, never --always-approve" bash -c "jq -e '(.argv | join(\" \")) as \$a | (\$a | test(\"--permission-mode auto\")) and (\$a | test(\"--sandbox workspace\")) and (\$a | test(\"--worktree|--always-approve|--yolo\") | not)' <<<'$ARGV' >/dev/null"
 # jobs.py itself still refuses (the CLI offers a fallback before calling it)
 printf 'x\n' >"$WORK/task.txt"
 expect_fail "jobs.py still refuses to start a worktree outside a git repo" python3 "$P/lib/jobs.py" start --dir "$HOME/notgit" --mode worktree --task-file "$WORK/task.txt" --grok "$HOME/.grok/bin/grok" --launcher "$P/bin/omarchy-grok-build"
+expect_fail "jobs.py still refuses to start auto (worktree) outside a git repo" python3 "$P/lib/jobs.py" start --dir "$HOME/notgit" --mode auto --task-file "$WORK/task.txt" --grok "$HOME/.grok/bin/grok" --launcher "$P/bin/omarchy-grok-build"
 : >"$STUB_LOG"
 printf 'Read-only\n' >"$WORK/picks"; export STUB_PICKS="$WORK/picks"
 expect "worktree on a non-git folder: a notification and a fallback picker, not a silent failure" bash -c "
@@ -566,6 +579,18 @@ J=$(last_job); ST=$(wait_job "$J")
 expect "a failing run: status failed, critical notification with Grok's error" bash -c "[[ '$ST' == failed ]] && grep -q '\[critical\] \[Grok task failed: alpha\] \[Couldn.t start session: simulated failure\]' '$STUB_LOG'"
 
 : >"$STUB_LOG"
+CLI dispatch --task "please PERMISSION" --dir "$HOME/Code/alpha" --mode worktree >/dev/null 2>&1
+J=$(last_job); ST=$(wait_job "$J")
+expect "a tool that needs approval: needs-approval, not failed (exit 0)" bash -c "[[ '$ST' == needs-approval ]]"
+expect "...result.md says Stopped: needed approval for Execute whoami, with a hint" bash -c "
+  grep -q 'Stopped: needed approval for Execute whoami' '$HOME/.local/state/omarchy-grok-build/jobs/$J/result.md' &&
+  grep -q 'Open the session' '$HOME/.local/state/omarchy-grok-build/jobs/$J/result.md' &&
+  grep -q 'pick Auto' '$HOME/.local/state/omarchy-grok-build/jobs/$J/result.md' &&
+  ! grep -q 'Status: failed (exit 0' '$HOME/.local/state/omarchy-grok-build/jobs/$J/result.md'"
+expect "...and the notification is a stop, not a failure" bash -c "grep -q '\[Grok stopped: alpha\] \[Needed approval for Execute whoami. Open the session to approve it, or dispatch again with Auto.\]' '$STUB_LOG' && ! grep -q 'Grok task failed' '$STUB_LOG'"
+expect "jobs.py never records --always-approve even after a permission stop" bash -c "! grep -q -- '--always-approve' '$FAKE_GROK_LOG'"
+
+: >"$STUB_LOG"
 OMARCHY_GROK_BUILD_TIMEOUT_SECONDS=1 CLI dispatch --task "SLEEP 30" --dir "$HOME/Code/alpha" --mode read >/dev/null 2>&1
 J=$(last_job)
 sleep 0.5
@@ -587,12 +612,12 @@ expect "older Omarchy without --action: falls back to a click that opens the ses
 unset STUB_NO_ACTIONS
 
 
-# default is worktree; dispatch_ask_mode=no skips the picker on a git repo
+# default is auto (worktree + --permission-mode auto); dispatch_ask_mode=no skips the picker on a git repo
 mkdir -p "$HOME/.config/omarchy-grok-build"; echo 'dispatch_ask_mode=no' >"$HOME/.config/omarchy-grok-build/config"
 : >"$STUB_LOG"
-CLI dispatch --task "default worktree" --dir "$HOME/Code/alpha" >/dev/null 2>&1
+CLI dispatch --task "default auto" --dir "$HOME/Code/alpha" >/dev/null 2>&1
 J=$(last_job); wait_job "$J" >/dev/null
-expect "dispatch_ask_mode=no on a git repo: worktree, no permissions picker" bash -c "[[ \$(python3 '$P/lib/jobs.py' show '$J' | jq -r .mode) == worktree ]] && ! grep -q 'what may this task change' '$STUB_LOG'"
+expect "dispatch_ask_mode=no on a git repo: auto, no permissions picker" bash -c "[[ \$(python3 '$P/lib/jobs.py' show '$J' | jq -r .mode) == auto ]] && ! grep -q 'what may this task change' '$STUB_LOG'"
 : >"$STUB_LOG"
 printf 'Edit files in place\n' >"$WORK/picks"; export STUB_PICKS="$WORK/picks"
 CLI dispatch --task "no-git default" --dir "$HOME/notgit" >/dev/null 2>&1
@@ -601,19 +626,28 @@ expect "dispatch_ask_mode=no on a non-git folder: still notifies and offers in-p
 rm -f "$HOME/.config/omarchy-grok-build/config"
 unset STUB_PICKS
 
-# the full desktop flow: Omarchy's input prompt, then project and mode pickers
+# the one-line menu UI (opt-in; the default is now Grok's agents view)
+mkdir -p "$HOME/.config/omarchy-grok-build"; echo 'dispatch_ui=menu' >"$HOME/.config/omarchy-grok-build/config"
 : >"$STUB_LOG"
-printf 'alpha\ngit worktree\n' >"$WORK/picks"; export STUB_PICKS="$WORK/picks" STUB_INPUT="add a README section"
-expect "desktop flow: prompt -> project picker -> permissions picker -> job" CLI dispatch
+printf 'alpha\nEdit in a new git worktree\n' >"$WORK/picks"; export STUB_PICKS="$WORK/picks" STUB_INPUT="add a README section"
+expect "desktop flow (dispatch_ui=menu): prompt -> project picker -> permissions picker -> job" CLI dispatch
 J=$(last_job); wait_job "$J" >/dev/null
 expect "...with the picked project and mode" bash -c "[[ \$(python3 '$P/lib/jobs.py' show '$J' | jq -r '[.project,.mode,.task]|join(\",\")') == 'alpha,worktree,add a README section' ]]"
 expect "the input prompt is the instruction plus an example, not a bare 'Grok task…'" bash -c "grep -q 'omarchy-menu-input \[Describe what Grok should do, e.g. fix the failing tests\]' '$STUB_LOG'"
 expect "the project picker uses a clear Grok Build header" bash -c "grep -q 'omarchy-menu-select \[Grok Build: pick a project\]' '$STUB_LOG'"
-expect "...and the permissions picker lists worktree first, under a clear header" bash -c "grep 'omarchy-menu-select \[Grok Build: what may this task change?\]' '$STUB_LOG' | grep -q 'what may this task change?\] \[.*Edit in a new git worktree.*Read-only'"
+expect "...and the permissions picker lists Auto first, then worktree, under a clear header" bash -c "grep 'omarchy-menu-select \[Grok Build: what may this task change?\]' '$STUB_LOG' | grep -q 'what may this task change?\] \[.*Auto in a new git worktree.*Edit in a new git worktree.*Read-only'"
 : >"$STUB_LOG"; export STUB_INPUT=""
 CLI dispatch >/dev/null 2>&1
 expect "cancelling the prompt starts nothing" bash -c "! grep -q 'Grok is working' '$STUB_LOG'"
+rm -f "$HOME/.config/omarchy-grok-build/config"
 unset STUB_INPUT STUB_PICKS
+: >"$STUB_LOG"
+CLI dispatch >/dev/null 2>&1
+expect "default dispatch (no args): Grok's agents view, no form and no job" bash -c "
+  grep -q '\[--app-id=org.omarchy.grok\]' '$STUB_LOG' &&
+  grep -q '\[dashboard\] cwd=' '$STUB_LOG' &&
+  ! grep -q omarchy-menu-input '$STUB_LOG' &&
+  ! grep -q -- '--form' '$STUB_LOG'"
 expect "jobs lists them" bash -c "[[ \$('$P/bin/omarchy-grok-build' jobs --list | wc -l) -ge 8 ]]"
 
 # --------------------------------------------------------------------------
@@ -626,28 +660,36 @@ export FAKE_GROK_LOG="$WORK/grok-win.log"; : >"$FAKE_GROK_LOG"
 export PATH="$T/stubs-gum:$PATH" GUM_SCRIPT="$WORK/gum-script"
 : >"$STUB_LOG"
 CLI dispatch >/dev/null 2>&1
-expect "keybinding path: opens a floating Omarchy terminal (org.omarchy.terminal) running the form, not the one-line box" bash -c "
+expect "keybinding path: opens Grok's agents view, not the form" bash -c "
+  grep -q '\[--app-id=org.omarchy.grok\]' '$STUB_LOG' &&
+  grep -q '\[dashboard\]' '$STUB_LOG' &&
+  ! grep -q omarchy-menu-input '$STUB_LOG' &&
+  ! grep -q -- '--form' '$STUB_LOG'"
+expect "...and starts no job by itself" bash -c "[[ -z \$(python3 '$P/lib/jobs.py' list) ]]"
+mkdir -p "$HOME/.config/omarchy-grok-build"; echo 'dispatch_ui=form' >"$HOME/.config/omarchy-grok-build/config"
+: >"$STUB_LOG"; CLI dispatch >/dev/null 2>&1
+expect "dispatch_ui=form: a floating Omarchy terminal running the form, not the one-line box" bash -c "
   grep -q \"omarchy-launch-tui \\[--app-id=org.omarchy.terminal\\] \\[--title=Grok Build: dispatch\\] \\[$P/bin/omarchy-grok-build\\] \\[dispatch\\] \\[--form\\]\" '$STUB_LOG' &&
   ! grep -q omarchy-menu-input '$STUB_LOG'"
-expect "...and starts no job by itself" bash -c "[[ -z \$(python3 '$P/lib/jobs.py' list) ]]"
 : >"$STUB_LOG"; CLI dispatch --task "from the bar" >/dev/null 2>&1
 expect "arguments given up front are forwarded to the window" grep -q "\\[--form\\] .*\\[--task\\] \\[from the bar\\]" "$STUB_LOG"
+rm -f "$HOME/.config/omarchy-grok-build/config"
 mkdir -p "$HOME/.config/omarchy-grok-build"; echo 'dispatch_ui=menu' >"$HOME/.config/omarchy-grok-build/config"
 : >"$STUB_LOG"; STUB_INPUT="" CLI dispatch >/dev/null 2>&1
 expect "dispatch_ui=menu keeps Omarchy's one-line prompt" bash -c "grep -q omarchy-menu-input '$STUB_LOG' && ! grep -q 'org.omarchy.terminal' '$STUB_LOG'"
 rm -f "$HOME/.config/omarchy-grok-build/config"
 
 # the form itself, driven by a scripted gum
-printf 'first line\\nsecond line\nalpha\nworktree\nyes\n' >"$GUM_SCRIPT"
+printf 'first line\\nsecond line\nalpha\nAuto\nyes\n' >"$GUM_SCRIPT"
 : >"$STUB_LOG"
 expect "form: task -> project -> permissions -> confirm -> job" CLI dispatch --form --first "$HOME/Code/beta"
 J=$(python3 "$P/lib/jobs.py" list --limit 1 | jq -r .id); [[ -n $J ]] && for _ in $(seq 1 100); do [[ $(python3 "$P/lib/jobs.py" show "$J" | jq -r .status) =~ ^(running|starting)$ ]] || break; sleep 0.1; done
-expect "...a multi-line task arrives intact, in a worktree, on the picked project" bash -c "[[ \$(python3 '$P/lib/jobs.py' show '$J' | jq -r '[.project,.mode]|join(\",\")') == 'alpha,worktree' ]] && [[ \$(cat '$HOME/.local/state/omarchy-grok-build/jobs/$J/prompt.txt') == \$'first line\\nsecond line' ]]"
+expect "...a multi-line task arrives intact, in Auto, on the picked project" bash -c "[[ \$(python3 '$P/lib/jobs.py' show '$J' | jq -r '[.project,.mode]|join(\",\")') == 'alpha,auto' ]] && [[ \$(cat '$HOME/.local/state/omarchy-grok-build/jobs/$J/prompt.txt') == \$'first line\\nsecond line' ]]"
 expect "step 1 is a text area (gum write) with a title and an example" bash -c "grep -q 'gum write \\[--header\\] \\[What should Grok do?\\] \\[--placeholder\\] \\[Describe the task, e.g. fix the failing tests in api/\\]' '$STUB_LOG'"
 expect "step 2 is a filter list led by the folder of the terminal you were in, plus Home and Other" bash -c "grep 'rows=' '$STUB_LOG' | head -1 | grep -q 'beta  (focused terminal).*alpha.*Home folder.*Other folder'"
-expect "step 3 offers the worktree first" bash -c "grep 'rows=' '$STUB_LOG' | sed -n 2p | grep -q '^rows=.*Edit in a new git worktree.* | .*Read-only'"
+expect "step 3 offers Auto first, then worktree" bash -c "grep 'rows=' '$STUB_LOG' | sed -n 2p | grep -q '^rows=.*Auto in a new git worktree.*Edit in a new git worktree.* | .*Read-only'"
 expect "step 3's header says what it is" grep -q "3 of 3 · What may Grok change?" "$STUB_LOG"
-expect "the confirm step shows a summary and asks to Start" bash -c "grep -q 'Access   Edit in a new git worktree' '$STUB_LOG' && grep -q 'gum confirm \\[--affirmative\\] \\[Start\\] \\[--negative\\] \\[Cancel\\]' '$STUB_LOG'"
+expect "the confirm step shows a summary and asks to Start" bash -c "grep -q 'Access   Auto in a new git worktree' '$STUB_LOG' && grep -q 'gum confirm \\[--affirmative\\] \\[Start\\] \\[--negative\\] \\[Cancel\\]' '$STUB_LOG'"
 expect "no --always-approve anywhere on the way" bash -c "! grep -q -- '--always-approve' '$FAKE_GROK_LOG'"
 
 N0=$(python3 "$P/lib/jobs.py" list | wc -l)
@@ -663,9 +705,10 @@ expect "...and the second try is what runs (read-only picked)" bash -c "[[ \$(py
 : >"$STUB_LOG"
 printf 'x\nOther folder\n%s\nRead-only\nyes\n' "$HOME/notgit" >"$GUM_SCRIPT"
 CLI dispatch --form >/dev/null 2>&1
-expect "Other folder + a non-git folder: the form says so and offers only read-only / in place" bash -c "
+expect "Other folder + a non-git folder: the form says so and offers Auto in place, not a worktree" bash -c "
   grep -q 'Not a git repo: what may Grok change' '$STUB_LOG' &&
   ! grep 'rows=' '$STUB_LOG' | tail -1 | grep -q worktree &&
+  grep 'rows=' '$STUB_LOG' | tail -1 | grep -q 'Auto in place' &&
   [[ \$(python3 '$P/lib/jobs.py' list --limit 1 | jq -r .project) == notgit ]]"
 printf 'x\nOther folder\n/no/such/folder\nCANCEL\n' >"$GUM_SCRIPT"; : >"$STUB_LOG"
 CLI dispatch --form >/dev/null 2>&1

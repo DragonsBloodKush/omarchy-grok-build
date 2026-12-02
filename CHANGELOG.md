@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- **Dispatch opens Grok's agents view.** <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd>, middle-click and *Grok Build: Dispatch* now open `grok dashboard` in the focused terminal's folder, with the dispatch box already focused (Grok's default). Grok has no flag to pre-arm the dashboard's worktree toggle or pre-fill the box, so the plugin just opens it. The gum form + headless background run is opt-in: `dispatch_ui=form` (or `--form`, or *Dispatch in the background* in the manager). `dispatch_ui=menu` keeps the one-line prompt; `window` is still accepted as a synonym for `form`.
+- **Clearer stop when a headless run needed approval.** A tool that needs approval is refused and the exit code stays 0; the result and notification now say *Stopped: needed approval for the command* with a hint to open the session and approve, or to pick Auto — not *Status: failed (exit 0)*.
+- **Auto mode in the opt-in form.** New choices *Auto in a new git worktree* (the form default, `--permission-mode auto --worktree --sandbox workspace`) and *Auto in place*. Verified against Grok 1.0.98: `--permission-mode auto` is a real headless flag and is wired through `default_auto_mode`. Still never `--always-approve`.
+- **Omarchy plugin guide** (`default/agents/skills/omarchy-make-plugin`): the bar widget now ships `i18n/en.json` and reads strings through `Commons.Translations`, sanitizes dynamic text before it reaches the tooltip, and uses the brace-escape `"\u{F06A9}"` for the icon glyph past U+FFFF.
+- No re-run of `integrate` is needed: the same bindings and menu entries call `dispatch`, which changed behind them. A new manager row, *Dispatch in the background*, is only in the manager script (not a new keybinding).
+- Tests: offline checks cover the new default, Auto flags, the approval-stop label, and the form's Auto default.
+
+
 ## 0.3.0
 
 - **Agents view by default.** The open key (`SUPER + SHIFT + K`), the bar click and *Trigger → Grok Build* now open Grok Build's Agent Dashboard (`grok dashboard`), the terminal agents list with a dispatch box, in the focused terminal's folder. `open_view=chat` or `open --chat` gives the plain chat; a grok without the command, a dashboard turned off in Grok's config, or a prompt/arguments for grok fall back to the chat automatically. (The Agents Window desktop app is a separate GUI product with no CLI entry point; it is not installed or launched.)

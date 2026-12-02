@@ -6,9 +6,10 @@ import qs.Ui
 
 // Grok Build on the Omarchy bar.
 //
-//   click        open Grok Build in the focused terminal's folder
+//   click        open Grok's agents view in the focused terminal's folder
 //                (installs it first, in a floating terminal, if it is missing)
-//   middle-click dispatch a task to run in the background
+//   middle-click open the same agents view with the dispatch box ready
+//                (dispatch_ui=form: the opt-in background-run form instead)
 //   right-click  manager: resume, dispatched tasks, install/update, keybindings...
 //
 // Beside the icon: how many Grok agents are running, how many wait for you (!),
@@ -16,9 +17,12 @@ import qs.Ui
 // locally every few seconds by lib/agents.py; nothing goes over the network.
 // The icon dims while Grok Build is not installed and takes the bar's accent
 // colour while an agent waits for you or an update is available.
+// Strings live in i18n/ (Omarchy plugin guide: Translations + live language).
 BarWidget {
   id: root
   moduleName: "puna1.grok-build"
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   readonly property string pluginDir: decodeURIComponent(Qt.resolvedUrl(".").toString().replace(/^file:\/\//, "").replace(/\/$/, ""))
   readonly property string launcher: pluginDir + "/bin/omarchy-grok-build"
@@ -44,43 +48,55 @@ BarWidget {
   property bool waitingTracked: false
   property real tokensToday: 0
 
+  // Command output and files are untrusted (plugin guide: never feed markup
+  // to a sink whose Text format the plugin cannot set, e.g. tooltipText).
+  function plain(s) {
+    return String(s || "").replace(/[<>&]/g, "")
+  }
+
   function compact(n) {
     if (n >= 1e9) return (n / 1e9).toFixed(n >= 1e10 ? 0 : 1) + "B"
     if (n >= 1e6) return (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M"
     if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "k"
-    return String(Math.round(n))
+    return Commons.I18n.formatNumber(Math.round(n))
   }
 
   // A vertical bar has no room for figures beside the glyph; the tooltip carries them.
   readonly property string labelText: {
     if (root.vertical || !root.installed) return ""
     var parts = []
-    if (root.showAgents && root.running > 0) parts.push(String(root.running))
-    if (root.showAgents && root.waiting > 0) parts.push("!" + root.waiting)
+    if (root.showAgents && root.running > 0) parts.push(Commons.I18n.formatNumber(root.running))
+    if (root.showAgents && root.waiting > 0) parts.push("!" + Commons.I18n.formatNumber(root.waiting))
     if (root.showTokens && root.tokensToday > 0) parts.push(root.compact(root.tokensToday))
-    if (root.showVersion && root.version !== "") parts.push(root.version)
+    if (root.showVersion && root.version !== "") parts.push(root.plain(root.version))
     return parts.join(" · ")
   }
 
   readonly property string tooltipString: {
-    if (!root.loaded) return "Grok Build"
-    if (!root.installed) return "Grok Build is not installed\nClick: install   Right-click: manage"
-    let lines = ["Grok Build " + root.version]
+    if (!root.loaded) return strings.t("tooltip.loading")
+    if (!root.installed) return strings.t("tooltip.notInstalled")
+    let lines = [strings.t("tooltip.title").arg(root.plain(root.version))]
     if (root.running > 0) {
-      let agents = root.running + (root.running === 1 ? " agent running" : " agents running")
-      if (root.dispatched > 0) agents += " (" + root.dispatched + " dispatched)"
+      let agents = strings.tn("tooltip.agentsRunning", root.running).arg(Commons.I18n.formatNumber(root.running))
+      if (root.dispatched > 0)
+        agents += strings.t("tooltip.agentsDispatched").arg(Commons.I18n.formatNumber(root.dispatched))
       lines.push(agents)
     } else {
-      lines.push("No agents running")
+      lines.push(strings.t("tooltip.noAgents"))
     }
-    if (root.waiting > 0) lines.push(root.waiting + (root.waiting === 1 ? " agent waiting for you" : " agents waiting for you"))
-    else if (!root.waitingTracked) lines.push("Waiting count off (manager: Add waiting-count hook)")
-    lines.push(root.compact(root.tokensToday) + " tokens today")
+    if (root.waiting > 0)
+      lines.push(strings.tn("tooltip.waiting", root.waiting).arg(Commons.I18n.formatNumber(root.waiting)))
+    else if (!root.waitingTracked)
+      lines.push(strings.t("tooltip.waitingOff"))
+    lines.push(strings.t("tooltip.tokensToday").arg(root.compact(root.tokensToday)))
     if (root.updateAvailable) {
-      lines.push(root.source === "managed" ? "Update available: " + root.latest : "Update available: " + root.latest + " (via your package manager)")
+      let ver = root.plain(root.latest)
+      lines.push(root.source === "managed"
+        ? strings.t("tooltip.updateManaged").arg(ver)
+        : strings.t("tooltip.updatePackaged").arg(ver))
     }
-    if (!root.signedIn) lines.push("Not signed in yet")
-    lines.push("Click: agents   Middle-click: dispatch   Right-click: manage")
+    if (!root.signedIn) lines.push(strings.t("tooltip.notSignedIn"))
+    lines.push(strings.t("tooltip.hints"))
     return lines.join("\n")
   }
 
@@ -180,7 +196,8 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "\uDB81\uDEA9"
+    // nf-md-robot U+F06A9 (Omarchy plugin guide: brace-escape for glyphs past U+FFFF)
+    text: "\u{F06A9}"
     labelText: root.labelText
     active: root.updateAvailable || root.waiting > 0
     dimmed: root.loaded && !root.installed
