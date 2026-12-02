@@ -16,15 +16,19 @@ Works with Omarchy 4 (the Quickshell-based shell; plugin manifest `schemaVersion
 
 ```sh
 omarchy plugin add https://github.com/DragonsBloodKush/omarchy-grok-build --enable
+~/.config/omarchy/plugins/dragonsbloodkush.grok-build/bin/omarchy-grok-build integrate
 ```
 
-That clones the plugin into `~/.config/omarchy/plugins/dragonsbloodkush.grok-build` and puts the icon on your bar. Omarchy plugins never run install hooks, so **nothing else on your system changes yet**. If you previously installed a copy as `puna1.grok-build` from a git bundle, remove that plugin first so the two don't sit side by side, then add this repository. Then, once:
+The first command clones this repository into `~/.config/omarchy/plugins/dragonsbloodkush.grok-build` and puts the icon on your bar. It asks you to confirm before it clones. Omarchy does not run an install hook, so the menu and keybindings stay as they are until the second command.
 
-1. Click the bar icon, or run `~/.config/omarchy/plugins/dragonsbloodkush.grok-build/bin/omarchy-grok-build install`. Grok Build is downloaded, verified and installed in `~/.grok`. If it is already installed it is left as it is (see [Already have Grok Build?](#already-have-grok-build)).
-2. Right-click the icon (or run the same script with no arguments) for the manager and pick **Add keybinding** and/or **Add menu entries**. Each shows exactly which file it will edit, saves a copy first, and asks before it writes.
-3. Sign in: open Grok Build (<kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> or click the icon). The first launch opens your browser. On a machine without one, use `grok login --device-auth`. For scripts, export `XAI_API_KEY`. The plugin never reads, stores or sends your credentials; they stay in `~/.grok/auth.json`, managed by `grok` itself.
+`integrate` adds the menu entries and the three keybindings. It lists the files it will edit, saves a copy of each, and asks before it writes. A key combination that is already taken is skipped. Add `--yes` to skip that question.
 
-Prefer a shorter command? `omarchy-grok-build integrate` adds both the menu entries and the keybinding after one confirmation, and `omarchy-grok-build` with no arguments opens the manager. To type that without the long path, add the folder to your PATH or alias it. The bar icon and the menu need neither.
+Then install Grok Build, if it is not installed yet:
+
+1. Click the bar icon, or run `~/.config/omarchy/plugins/dragonsbloodkush.grok-build/bin/omarchy-grok-build install`. The program is downloaded, verified, and placed in `~/.grok`. An existing install is left alone (see [Already have Grok Build?](#already-have-grok-build)).
+2. Sign in by opening Grok Build (<kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd>, or click the icon). The first launch opens your browser. On a machine without one, use `grok login --device-auth`. For scripts, export `XAI_API_KEY`. The plugin never reads, stores, or sends your credentials. They stay in `~/.grok/auth.json`, managed by `grok`.
+
+Run the same script with no arguments to open the manager. To type `omarchy-grok-build` without the long path, add that `bin` folder to your PATH or alias it. The bar icon and the menu work without it.
 
 ### Requirements
 
@@ -37,6 +41,39 @@ Prefer a shorter command? `omarchy-grok-build integrate` adds both the menu entr
 | Network access to `x.ai` and `storage.googleapis.com` over HTTPS | download and version check | needs a connection |
 
 No other packages are installed. No sudo or pkexec is required, and none is ever used.
+
+## Update
+
+```sh
+omarchy plugin update
+```
+
+This updates every git plugin you have installed. It shows a diff for each one, then asks you to confirm. Press `q` to leave the diff, then confirm. To update only this plugin:
+
+```sh
+omarchy plugin update dragonsbloodkush.grok-build
+```
+
+The menu entries and keybindings already call the script in the plugin folder, and the update replaces that script in place, so `integrate` can stay as it is. When a release adds menu entries or keybindings, run `integrate` again. It keeps the key combinations you already picked.
+
+## Remove
+
+```sh
+~/.config/omarchy/plugins/dragonsbloodkush.grok-build/bin/omarchy-grok-build unintegrate
+omarchy plugin remove dragonsbloodkush.grok-build
+```
+
+Run `unintegrate` first, while the script is still installed. It deletes the menu entries, the keybindings, and the waiting-count hook. `omarchy plugin remove` asks, then deletes the plugin. Your Grok sign-in, settings, and sessions in `~/.grok` stay. To hide the icon, or to remove the Grok Build program as well, see [Disable, uninstall](#disable-uninstall).
+
+## Migrating from the old install
+
+If you still have the earlier plugin `puna1.grok-build`, this removes it and installs this repository:
+
+```sh
+~/.config/omarchy/plugins/puna1.grok-build/bin/omarchy-grok-build unintegrate && omarchy plugin remove puna1.grok-build --yes && omarchy plugin add https://github.com/DragonsBloodKush/omarchy-grok-build --enable --yes && ~/.config/omarchy/plugins/dragonsbloodkush.grok-build/bin/omarchy-grok-build integrate --yes
+```
+
+The waiting-count hook is removed with the old plugin and is not added again. To turn it back on: `~/.config/omarchy/plugins/dragonsbloodkush.grok-build/bin/omarchy-grok-build integrate hooks`.
 
 ## Use
 
@@ -191,11 +228,11 @@ in `~/.config/omarchy/extensions/omarchy-menu.jsonc` and `~/.config/hypr/binding
 | Remove the menu entries, keybindings and hook | `omarchy-grok-build unintegrate` |
 | Remove the plugin's edits **and** hide the icon | `omarchy-grok-build uninstall` |
 | …and also remove the Grok Build program this plugin installed | `omarchy-grok-build uninstall --remove-grok` |
-| Delete the plugin | `omarchy plugin remove dragonsbloodkush.grok-build` |
+| Delete the plugin | `unintegrate`, then `omarchy plugin remove dragonsbloodkush.grok-build` |
 
 Your Grok sign-in, settings and sessions in `~/.grok` are **never** deleted by the plugin. Remove that folder yourself if you want them gone. Disabling the plugin hides the menu rows at once and drops the keybinding at the next Hyprland reload; `unintegrate` deletes the text outright.
 
-Suggested order for a full removal: `omarchy-grok-build uninstall --remove-grok`, then `omarchy plugin remove dragonsbloodkush.grok-build`.
+To delete the plugin, run `unintegrate` first, then `omarchy plugin remove dragonsbloodkush.grok-build` (see [Remove](#remove)). To also remove the Grok Build program this plugin installed, run `omarchy-grok-build uninstall --remove-grok` before `omarchy plugin remove`. That command removes the menu, keybindings, and hook, and hides the icon.
 
 ## How it works
 
@@ -213,10 +250,6 @@ tests/                offline test-suite (see below)
 ```
 
 Official sources used: the install location and release channels of Grok Build from [x.ai/cli](https://x.ai/cli) and the [Grok Build docs](https://docs.grok.com/build/overview); the source of the CLI is [xai-org/grok-build](https://github.com/xai-org/grok-build).
-
-## Updating the plugin
-
-`omarchy plugin update dragonsbloodkush.grok-build` pulls from wherever you added the plugin from, shows the diff and asks first. Re-run `omarchy-grok-build integrate` only when the changelog says new menu entries or keybindings were added (your existing choices are kept).
 
 ## Development
 
