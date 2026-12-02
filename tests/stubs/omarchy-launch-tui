@@ -1,6 +1,6 @@
 #!/bin/bash
-# test stub: records its invocation
+# test stub: records its invocation and the folder it was started in
 printf '%s' "omarchy-launch-tui" >>"${STUB_LOG:-/dev/null}"
 for a in "$@"; do printf ' [%s]' "$a" >>"${STUB_LOG:-/dev/null}"; done
-printf '\n' >>"${STUB_LOG:-/dev/null}"
+printf ' cwd=[%s]\n' "$PWD" >>"${STUB_LOG:-/dev/null}"
 exit 0

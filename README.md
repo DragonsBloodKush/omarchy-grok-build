@@ -2,9 +2,12 @@
 
 Install, update and launch [Grok Build](https://x.ai/build) — xAI's terminal coding agent, the `grok` command — from your Omarchy bar, the Omarchy menu and a keyboard shortcut.
 
-- **Bar icon** (optional, it is a normal Omarchy bar widget): dim while Grok Build is not installed, accent-coloured while an update is available. Click to open Grok Build in your default Omarchy terminal. Right-click for the manager. Middle-click to refresh.
-- **Omarchy menu** entries *Trigger → Grok Build* and *Update → Grok Build* (added only when you ask).
-- **Keybinding** <kbd>Super</kbd> + <kbd>Shift</kbd> + <kbd>K</kbd> (added only when you ask; the plugin refuses a combination that is already taken).
+- **Quick dispatch**: <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> asks for a task, lets you pick a project (your recent git repos), and runs Grok Build headless in the background — read-only unless you choose otherwise. A notification tells you when it is done; click it to open the session.
+- **Project-aware launch**: <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> opens Grok Build in the folder of the terminal you are looking at.
+- **One-click resume**: <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> lists your recent Grok sessions and reopens the one you pick in its project folder.
+- **Live bar status** (optional, a normal Omarchy bar widget): how many Grok agents are running, how many wait for you, and today's tokens — read from Grok's own files every few seconds, no network. Dim while Grok Build is not installed, accent-coloured while an update is available or an agent waits for you. Click to open, middle-click to dispatch, right-click for the manager.
+- **Omarchy menu** entries *Trigger → Grok Build*, *Grok Build: Dispatch*, *Grok Build: Resume* and *Update → Grok Build* (added only when you ask).
+- **Keybindings** (added only when you ask; a combination that is already taken is never replaced).
 - **One-step install and update** of Grok Build that needs no root, edits none of your shell files and checks what it downloads (see [Security](#security)).
 
 Works with Omarchy 4 (the Quickshell-based shell; plugin manifest `schemaVersion: 1`), on x86_64 and aarch64 Linux. Written for a ThinkPad X1 Carbon on Arch, but nothing is machine-specific.
@@ -39,31 +42,87 @@ No other packages are installed. No sudo or pkexec is required, and none is ever
 
 | You do | What happens |
 | --- | --- |
-| Click the bar icon / <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> / *Trigger → Grok Build* | Grok Build opens in your default terminal (via `omarchy-launch-tui`, window class `org.omarchy.grok`). If it is not installed yet, the installer opens first. |
-| Right-click the icon | The manager: install / update, sign in, add or remove the keybinding and menu entries, check setup. |
+| <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> / click the bar icon / *Trigger → Grok Build* | Grok Build opens in your default terminal (via `omarchy-launch-tui`, window class `org.omarchy.grok`) **in the folder of the focused terminal** (the folder its shell is in, the same rule Omarchy uses to open new terminals in the current folder). No terminal focused: `$HOME`, or a project picker if you set `open_fallback=picker`. If Grok Build is not installed yet, the installer opens first. |
+| <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> / middle-click / *Grok Build: Dispatch* | Quick dispatch, see below. |
+| <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> / *Grok Build: Resume* | Omarchy's menu lists your 20 most recent Grok sessions (title, project, how long ago); the pick reopens with `grok --resume <id>` in that session's folder. |
+| Right-click the icon | The manager: install / update, sign in, dispatch, resume, dispatched tasks, add or remove keybindings, menu entries and the waiting-count hook, check setup. |
 | *Update → Grok Build* | Installs the newest stable release in a floating terminal. |
-| Middle-click the icon | Re-checks installed and latest versions now. |
 
 Command line (`omarchy-grok-build <command>`):
 
 ```
-open [args]          open grok in the default Omarchy terminal
+open [--dir D|--home|--pick] [-- grok args]
+                     open grok in the focused terminal's folder (or D / $HOME / a picker)
+dispatch [--task T] [--dir D] [--mode read|worktree|edit]
+                     run a task headless in the background; asks for what is missing
+resume [SESSION-ID]  reopen a session in its folder (picker without an id)
+jobs [--list]        recent dispatched tasks (pick one to open it)
+agents [--json]      running / waiting agents and today's tokens
 install | update     install or update (idempotent; --force reinstalls)
 status [--json]      installed / latest version, source, integration state
 login                sign in
-integrate [menu|keybinding|all] [--keys "SUPER + SHIFT + K"] [--yes] [--force]
-unintegrate [menu|keybinding|all]
+integrate [menu|keybinding|hooks|all] [--keys K] [--dispatch-keys K] [--resume-keys K] [--yes]
+unintegrate [menu|keybinding|hooks|all]
 uninstall [--remove-grok] [--yes]
 doctor               check dependencies and connectivity
 ```
 
-The default keybinding was chosen because Omarchy's own defaults use `SUPER+K`, `SUPER+ALT+K` and `SUPER+CTRL+K` but not `SUPER+SHIFT+K`. Before writing, the plugin scans Omarchy's default bindings and your `~/.config/hypr/*.lua` and refuses a clash. Pick another with `--keys "SUPER + ALT + SHIFT + K"`.
+### Keybindings
+
+| Keys | Action | `integrate` option |
+| --- | --- | --- |
+| <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | open Grok Build here | `--keys` |
+| <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | dispatch a task | `--dispatch-keys` |
+| <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> | resume a session | `--resume-keys` |
+
+All three are free in Omarchy's defaults (Omarchy uses `SUPER+K`, `SUPER+ALT+K` and `SUPER+CTRL+K`). Before writing, the plugin reads Omarchy's default bindings and every `~/.config/hypr/*.lua` of yours: a default combination you already use is **skipped** (and reported), never replaced; a combination you ask for explicitly that is taken refuses the whole change. Pass `none` to leave one unbound, e.g. `integrate keybinding --resume-keys none`. Re-running `integrate` keeps the combinations you picked earlier.
+
+## Quick dispatch
+
+1. Press <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd>. Omarchy's input box asks for the task.
+2. Pick the project: the focused terminal's folder first, then git repositories you used Grok in recently, then repositories under `~/Code`, `~/Projects`, `~/src`, `~/Work` and similar (two levels deep; set `project_dirs` to change the list).
+3. Pick what Grok may do (skip the question with `dispatch_ask_mode=no`; the default is `dispatch_mode`, normally read-only):
+
+| Choice | Grok flags | What it can do |
+| --- | --- | --- |
+| **Read-only** (default) | `--permission-mode default` | Reads files and runs Grok's built-in read-only commands, then reports. Every edit or other command is refused. |
+| **Edit in a new git worktree** | `--permission-mode acceptEdits --worktree=omarchy-<id> --sandbox workspace` | Edits files in a fresh worktree under `~/.grok/worktrees/`, so your checkout is untouched. Other commands are refused. |
+| **Edit files in place** | `--permission-mode acceptEdits --sandbox workspace` | Edits files in the project itself. Other commands are refused. |
+
+Grok runs as `grok -p` would (headless, `--prompt-file`, `--output-format json`, `--no-auto-update`) under its own session id, detached from the terminal, with a time limit (`dispatch_timeout_minutes`, 60 by default; then it is stopped like Ctrl+C). The plugin **never** passes `--always-approve`: in headless mode Grok refuses any tool call that would need your approval, so nothing beyond the chosen mode can happen. The workspace sandbox (Landlock + bubblewrap) keeps edits inside the project; if your kernel or setup cannot provide it, Grok refuses to start and the notification says why — set `dispatch_sandbox=off` to run without it. Project-level Grok config (`.grok/` in the repo) is not trusted by headless runs.
+
+When it finishes you get a notification with the first lines of the answer. **Click it** (or *Open session*) to reopen the session interactively in Grok Build, in the worktree if one was made; *Show result* opens the full answer in a pager. Failures are critical notifications with Grok's error. `omarchy-grok-build jobs` lists recent tasks; everything lives in `~/.local/state/omarchy-grok-build/jobs/<id>/` (private to you).
+
+## Bar status
+
+`3 · !1 · 45k` reads: three Grok agents running (Grok Build windows plus dispatched tasks), one waiting for you, 45k tokens used today. The tooltip spells it out. Sources, all local:
+
+- **Running**: `~/.grok/active_sessions.json` (Grok's own list of open sessions; only entries whose process is alive and is `grok` are counted) plus dispatched tasks whose runner is alive.
+- **Tokens today**: the per-turn counts in `~/.grok/sessions/*/*/usage.json` for turns that ended today (input + cached + output + cache writes, as Omarchy's own `omarchy-agent-usage-grok` counts them; forked sessions are not counted twice). Only files changed today are opened, and results are cached.
+- **Waiting**: Grok keeps "waiting for approval / a question" in memory only, so this needs the opt-in **waiting-count hook**: manager → *Add waiting-count hook*, or `omarchy-grok-build integrate hooks`. It adds one file, `~/.grok/hooks/omarchy-grok-build.json`, which records "waiting" when Grok shows a permission prompt or asks a question and clears it when you answer. The hook only writes a small marker file, never blocks Grok, and does nothing once the plugin is removed. Note: when you have any personal hook, Grok asks once per project folder whether to trust it. Without the hook the bar shows running and tokens only.
+
+Polling is every 10 seconds (`agentPollSeconds`, 3–120) and runs one small Python process; it never uses the network.
 
 ### Bar settings
 
-In the widget's settings (or `shell.json`): *Show version next to the icon* (off by default), *Check for updates* (on) and *Update check interval* (6 hours). The update check fetches one small text file, `https://x.ai/cli/stable`, and sends nothing about you. Turn it off and the plugin never touches the network on its own.
+In the widget's settings (or `shell.json`): *Show agent counts* (on), *Show today's tokens* (on), *Agent poll interval* (10 seconds), *Show version next to the icon* (off by default), *Check for updates* (on) and *Update check interval* (6 hours). The update check fetches one small text file, `https://x.ai/cli/stable`, and sends nothing about you. Turn it off and the plugin never touches the network on its own.
 
 Move or hide the icon with `omarchy bar` (for example `omarchy bar move puna1.grok-build --section left`), or turn it off entirely with `omarchy plugin disable puna1.grok-build`.
+
+### Config file
+
+Optional, `~/.config/omarchy-grok-build/config`, one `key=value` per line (read as data, never executed):
+
+```
+open_fallback=home          # home | picker | work   (no terminal focused)
+project_dirs=~/Code:~/Work  # where the project picker looks for git repos
+dispatch_mode=read          # read | worktree | edit (the preselected choice)
+dispatch_ask_mode=yes       # no = always use dispatch_mode
+dispatch_sandbox=auto       # auto | off | read-only | strict
+dispatch_timeout_minutes=60
+dispatch_model=             # a Grok model id; empty = your default
+dispatch_max_turns=         # empty = Grok's default
+```
 
 ### Already have Grok Build?
 
@@ -92,14 +151,14 @@ The plugin does not store or transmit secrets, keys or tokens, never opens `~/.g
 
 ### Config edits (opt-in, reversible)
 
-The menu and keybinding edits are made **only when you ask**, between marker lines:
+The menu, keybinding and hook edits are made **only when you ask**. Menu and keybindings go between marker lines:
 
 ```
 // >>> omarchy-grok-build >>>   ...   // <<< omarchy-grok-build <<<      (menu, JSONC)
 -- >>> omarchy-grok-build >>>   ...   -- <<< omarchy-grok-build <<<      (Hyprland Lua)
 ```
 
-in `~/.config/omarchy/extensions/omarchy-menu.jsonc` and `~/.config/hypr/bindings.lua`. A copy of each file is saved to `~/.local/state/omarchy-grok-build/backups/` first, symlinked (dotfile-managed) files are edited through the link, and removal restores the files byte for byte. Both edits are also self-disabling: the menu rows only show, and the binding only registers, while the plugin is installed **and** enabled.
+in `~/.config/omarchy/extensions/omarchy-menu.jsonc` and `~/.config/hypr/bindings.lua`. A copy of each file is saved to `~/.local/state/omarchy-grok-build/backups/` first, symlinked (dotfile-managed) files are edited through the link, and removal restores the files byte for byte. Both edits are also self-disabling: the menu rows only show, and the bindings only register, while the plugin is installed **and** enabled. The waiting-count hook is a separate file the plugin owns (`~/.grok/hooks/omarchy-grok-build.json`); it is never written over a file it did not create, and removing it deletes just that file.
 
 ## Disable, uninstall
 
@@ -107,7 +166,7 @@ in `~/.config/omarchy/extensions/omarchy-menu.jsonc` and `~/.config/hypr/binding
 | --- | --- |
 | Hide the bar icon (keeps everything else) | `omarchy plugin disable puna1.grok-build` |
 | Turn it back on | `omarchy plugin enable puna1.grok-build` |
-| Remove the menu entries and keybinding | `omarchy-grok-build unintegrate` |
+| Remove the menu entries, keybindings and hook | `omarchy-grok-build unintegrate` |
 | Remove the plugin's edits **and** hide the icon | `omarchy-grok-build uninstall` |
 | …and also remove the Grok Build program this plugin installed | `omarchy-grok-build uninstall --remove-grok` |
 | Delete the plugin | `omarchy plugin remove puna1.grok-build` |
@@ -125,11 +184,17 @@ manifest.json         plugin manifest (schemaVersion 1, bar-widget)
 BarWidget.qml         bar icon: status, click handling
 bin/omarchy-grok-build   CLI and interactive manager (bash)
 lib/grokfetch.py      verified install / update / check (Python standard library)
-lib/integrate.py      reversible menu + keybinding edits
+lib/integrate.py      reversible menu, keybinding and hook edits
+lib/agents.py         reads Grok's local files: running/waiting agents, tokens, sessions, projects
+lib/jobs.py           quick dispatch: runs headless grok in the background, notifies
 tests/                offline test-suite (see below)
 ```
 
 Official sources used: the install location and release channels of Grok Build from [x.ai/cli](https://x.ai/cli) and the [Grok Build docs](https://docs.grok.com/build/overview); the source of the CLI is [xai-org/grok-build](https://github.com/xai-org/grok-build).
+
+## Updating the plugin
+
+`omarchy plugin update puna1.grok-build` pulls from wherever you added the plugin from, shows the diff and asks first. After an update, run `omarchy-grok-build integrate` once to pick up new menu entries and keybindings (your existing choices are kept).
 
 ## Development
 

@@ -11,6 +11,8 @@ and never touches anything else in the file:
 Files edited (only on explicit request):
     ~/.config/omarchy/extensions/omarchy-menu.jsonc   Omarchy menu extension file
     ~/.config/hypr/bindings.lua                       personal Hyprland bindings
+    ~/.grok/hooks/omarchy-grok-build.json             (hooks only) a file of our own,
+                                                      deleted again on removal
 
 A copy of each file is kept in ~/.local/state/omarchy-grok-build/backups/ before
 the first change. Symlinked files (dotfile managers) are edited in place through
@@ -28,6 +30,14 @@ from pathlib import Path
 
 MARK = "omarchy-grok-build"
 DEFAULT_KEYS = "SUPER + SHIFT + K"
+DEFAULT_DISPATCH_KEYS = "SUPER + ALT + SHIFT + K"
+DEFAULT_RESUME_KEYS = "SUPER + CTRL + SHIFT + K"
+# (subcommand, description shown in Omarchy's keybinding list)
+BIND_ACTIONS = {
+    "open": "Grok Build",
+    "dispatch": "Grok Build: dispatch a task",
+    "resume": "Grok Build: resume a session",
+}
 ICON = "\ue904"  # Omarchy's own Grok glyph, drawn with the "omarchy" icon font
 
 HOME = Path(os.environ.get("HOME") or Path.home())
@@ -137,6 +147,24 @@ def menu_entries() -> dict:
             "aliases": ["grok"],
             "when": when,
             "action": f"{launcher} open",
+        },
+        "trigger.grok-build-dispatch": {
+            "icon": ICON,
+            "iconFont": "omarchy",
+            "label": "Grok Build: Dispatch",
+            "description": "Give Grok a task to run in the background on a project",
+            "aliases": ["grok task", "grok dispatch"],
+            "when": when,
+            "action": f"{launcher} dispatch",
+        },
+        "trigger.grok-build-resume": {
+            "icon": ICON,
+            "iconFont": "omarchy",
+            "label": "Grok Build: Resume",
+            "description": "Reopen a recent Grok session in its project",
+            "aliases": ["grok resume", "grok sessions"],
+            "when": when,
+            "action": f"{launcher} resume",
         },
         "update.grok-build": {
             "icon": ICON,
@@ -294,8 +322,12 @@ def keybinding_conflict(keys: str) -> str | None:
     return existing_bindings().get(normalize_keys(keys).upper())
 
 
-def bind_block(keys: str) -> str:
-    keys = normalize_keys(keys)
+def bind_block(binds: dict[str, str]) -> str:
+    """binds: subcommand -> key combo (normalised). One Lua block, one o.bind per action."""
+    rows = []
+    for action in BIND_ACTIONS:
+        if binds.get(action):
+            rows.append(f"    {{ {json.dumps(normalize_keys(binds[action]))}, {json.dumps(BIND_ACTIONS[action])}, {json.dumps(action)} }},")
     return "\n".join([
         f"{B_OPEN}  (managed; remove with: omarchy-grok-build unintegrate)",
         "do",
@@ -303,6 +335,9 @@ def bind_block(keys: str) -> str:
         "  -- removing it leaves nothing behind that points at a missing file.",
         '  local config = os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")',
         f"  local launcher = {json.dumps(str(LAUNCHER))}",
+        "  local binds = {",
+        *rows,
+        "  }",
         '  local shell_json = io.open(config .. "/omarchy/shell.json", "r")',
         "  local enabled = false",
         "  if shell_json then",
@@ -312,7 +347,9 @@ def bind_block(keys: str) -> str:
         '  local present = io.open(launcher, "r")',
         "  if present then present:close() end",
         "  if enabled and present then",
-        f"    o.bind({json.dumps(keys)}, \"Grok Build\", \"'\" .. launcher .. \"' open\")",
+        "    for _, b in ipairs(binds) do",
+        "      o.bind(b[1], b[2], \"'\" .. launcher .. \"' \" .. b[3])",
+        "    end",
         "  end",
         "end",
         f"{B_CLOSE}",
@@ -324,35 +361,68 @@ def bind_present() -> bool:
     return bool(text and B_OPEN in text)
 
 
-def bind_keys() -> str | None:
+def bound_keys() -> dict[str, str]:
+    """Combos in our block, by subcommand. Reads the 0.1 single-binding format too."""
     text = _read(BIND_FILE)
     if not text or B_OPEN not in text:
-        return None
-    m = re.search(r'o\.bind\("([^"]+)", "Grok Build"', text)
-    return m.group(1) if m else None
+        return {}
+    m = _block_re(B_OPEN, B_CLOSE).search(text)
+    block = m.group(0) if m else ""
+    out = {}
+    for keys, action in re.findall(r'\{ "([^"]+)", "[^"]*", "([a-z]+)" \}', block):
+        out[action] = keys
+    legacy = re.search(r'o\.bind\("([^"]+)", "Grok Build"', block)
+    if legacy and "open" not in out:
+        out["open"] = legacy.group(1)
+    return out
 
 
-def bind_add(keys: str, force: bool = False) -> str:
-    keys = normalize_keys(keys)
+def bind_keys() -> str | None:
+    return bound_keys().get("open")
+
+
+def bind_add(wanted: dict[str, str | None], force: bool = False,
+             explicit: set[str] | None = None) -> tuple[dict[str, str], dict[str, str]]:
+    """wanted: subcommand -> combo, or "" / None / "none" to leave that action unbound.
+    A combo the user asked for (explicit) that is taken refuses the whole change; a
+    default that is taken is skipped. Returns (bound, skipped: action -> reason)."""
+    explicit = explicit or set()
     text = _read(BIND_FILE)
     if text is None:
         raise IntegrateError(
             f"{BIND_FILE} not found. This plugin targets Omarchy 4 (Hyprland Lua config); "
             "on older releases add a binding by hand."
         )
-    clash = keybinding_conflict(keys)
-    if clash and not (force or bind_keys() and normalize_keys(bind_keys()).upper() == keys.upper()):
-        raise IntegrateError(f"{keys} is already bound in {clash}. Pick another combination (--keys) or use --force.")
+    current = {a: normalize_keys(k).upper() for a, k in bound_keys().items()}
+    taken = existing_bindings()
+    bound: dict[str, str] = {}
+    skipped: dict[str, str] = {}
+    for action in BIND_ACTIONS:
+        keys = wanted.get(action)
+        if not keys or keys.lower() == "none":
+            continue
+        keys = normalize_keys(keys)
+        canon = keys.upper()
+        clash = taken.get(canon)
+        if clash and not force and current.get(action) != canon:
+            if action in explicit:
+                raise IntegrateError(f"{keys} is already bound in {clash}. Pick another combination or use --force.")
+            skipped[action] = f"{keys} is already bound in {clash}"
+            continue
+        if canon in {k.upper() for k in bound.values()}:
+            raise IntegrateError(f"{keys} is given for two actions")
+        bound[action] = keys
+    if not bound:
+        raise IntegrateError("; ".join(skipped.values()) or "no key combination given")
     _check_balanced(text, B_OPEN, B_CLOSE, BIND_FILE)
-    had_block = B_OPEN in text
-    if had_block:
+    if B_OPEN in text:
         text = _remove_bind_block(text)  # re-adding must not grow the file
     else:
         _backup(BIND_FILE, text)
         _note("bindings-added-newline", bool(text) and not text.endswith("\n"))
     sep = ("\n" if text.endswith("\n") else "\n\n") if text else ""
-    _write(BIND_FILE, text + sep + bind_block(keys))
-    return keys
+    _write(BIND_FILE, text + sep + bind_block(bound))
+    return bound, skipped
 
 
 def _remove_bind_block(text: str) -> str:
@@ -386,12 +456,81 @@ def bind_remove() -> bool:
 
 
 # --------------------------------------------------------------------------
+# Grok hooks (optional): lets the bar count sessions waiting for your input.
+# Grok keeps that state in memory only, so a Notification hook is the one way
+# to see it from outside. The file is entirely ours.
+# --------------------------------------------------------------------------
+GROK_HOME = Path(os.environ.get("GROK_HOME") or HOME / ".grok")
+HOOK_FILE = GROK_HOME / "hooks" / f"{MARK}.json"
+AGENTS_PY = PLUGIN_DIR / "lib" / "agents.py"
+HOOK_EVENTS = {
+    "Notification": "permission_prompt|elicitation_dialog|idle_prompt",
+    "UserPromptSubmit": None,
+    "PostToolUse": None,
+    "PostToolUseFailure": None,
+    "PermissionDenied": None,
+    "StopFailure": None,
+    "StopCancelled": None,
+    "SessionEnd": None,
+}
+
+
+def hook_document() -> dict:
+    script = _shq(str(AGENTS_PY))
+    # Fails open and silent once the plugin folder is gone.
+    command = f"test -f {script} && exec python3 {script} hook || true"
+    hooks: dict = {}
+    for event, matcher in HOOK_EVENTS.items():
+        group: dict = {"hooks": [{"type": "command", "command": command, "timeout": 5}]}
+        if matcher:
+            group = {"matcher": matcher, **group}
+        hooks[event] = [group]
+    return {"hooks": hooks}
+
+
+def hooks_present() -> bool:
+    return HOOK_FILE.exists()
+
+
+def hooks_add() -> str:
+    if not GROK_HOME.is_dir():
+        raise IntegrateError(f"{GROK_HOME} not found; install and start Grok Build first")
+    if HOOK_FILE.exists() and not _hook_file_is_ours():
+        raise IntegrateError(f"{HOOK_FILE} exists and was not written by this plugin; not touching it")
+    HOOK_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    tmp = HOOK_FILE.with_name(f".{HOOK_FILE.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(hook_document(), indent=2) + "\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, HOOK_FILE)
+    return str(HOOK_FILE)
+
+
+def _hook_file_is_ours() -> bool:
+    try:
+        return "agents.py" in HOOK_FILE.read_text() and MARK in HOOK_FILE.name
+    except OSError:
+        return False
+
+
+def hooks_remove() -> bool:
+    if not HOOK_FILE.exists():
+        return False
+    if not _hook_file_is_ours():
+        raise IntegrateError(f"{HOOK_FILE} was not written by this plugin; not touching it")
+    HOOK_FILE.unlink()
+    return True
+
+
+# --------------------------------------------------------------------------
 def status() -> dict:
     return {
         "menu": menu_present(),
         "keybinding": bind_present(),
         "keys": bind_keys(),
+        "bindings": bound_keys(),
         "defaultKeys": DEFAULT_KEYS,
+        "defaultBindings": {"open": DEFAULT_KEYS, "dispatch": DEFAULT_DISPATCH_KEYS, "resume": DEFAULT_RESUME_KEYS},
+        "hooks": hooks_present(),
     }
 
 
@@ -400,11 +539,13 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
     a = sub.add_parser("add")
-    a.add_argument("what", choices=["menu", "keybinding", "all"])
-    a.add_argument("--keys", default=DEFAULT_KEYS)
+    a.add_argument("what", choices=["menu", "keybinding", "hooks", "all"])
+    a.add_argument("--keys", help=f"open Grok (default: kept, else {DEFAULT_KEYS})")
+    a.add_argument("--dispatch-keys", help=f"quick dispatch (default: kept, else {DEFAULT_DISPATCH_KEYS}); 'none' to skip")
+    a.add_argument("--resume-keys", help=f"resume picker (default: kept, else {DEFAULT_RESUME_KEYS}); 'none' to skip")
     a.add_argument("--force", action="store_true")
     r = sub.add_parser("remove")
-    r.add_argument("what", choices=["menu", "keybinding", "all"], nargs="?", default="all")
+    r.add_argument("what", choices=["menu", "keybinding", "hooks", "all"], nargs="?", default="all")
     c = sub.add_parser("check-keys")
     c.add_argument("keys")
     args = ap.parse_args(argv)
@@ -416,16 +557,33 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"keys": normalize_keys(args.keys), "free": clash is None, "boundIn": clash}))
         elif args.cmd == "add":
             if args.what in ("keybinding", "all"):
-                keys = bind_add(args.keys, args.force)
-                say(f"Keybinding {keys} added to {BIND_FILE}")
+                kept = bound_keys()
+                wanted = {
+                    "open": args.keys or kept.get("open") or DEFAULT_KEYS,
+                    "dispatch": args.dispatch_keys or kept.get("dispatch") or DEFAULT_DISPATCH_KEYS,
+                    "resume": args.resume_keys or kept.get("resume") or DEFAULT_RESUME_KEYS,
+                }
+                explicit = {a for a, v in (("open", args.keys), ("dispatch", args.dispatch_keys),
+                                           ("resume", args.resume_keys)) if v}
+                bound, skipped = bind_add(wanted, args.force, explicit)
+                for action, keys in bound.items():
+                    say(f"Keybinding {keys}: {BIND_ACTIONS[action]}")
+                for action, why in skipped.items():
+                    flag = "--keys" if action == "open" else f"--{action}-keys"
+                    say(f"Skipped {BIND_ACTIONS[action]}: {why} (pick another with {flag})")
+                say(f"(in {BIND_FILE})")
             if args.what in ("menu", "all"):
                 menu_add()
                 say(f"Menu entries added to {MENU_FILE}")
+            if args.what == "hooks":
+                say(f"Grok hook installed: {hooks_add()}")
         else:
             if args.what in ("keybinding", "all"):
                 say("Keybinding removed." if bind_remove() else "No keybinding to remove.")
             if args.what in ("menu", "all"):
                 say("Menu entries removed." if menu_remove() else "No menu entries to remove.")
+            if args.what in ("hooks", "all"):
+                say("Grok hook removed." if hooks_remove() else "No Grok hook to remove.")
     except IntegrateError as err:
         say(f"error: {err}")
         return 1

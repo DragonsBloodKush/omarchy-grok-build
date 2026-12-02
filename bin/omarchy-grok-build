@@ -3,12 +3,20 @@
 # omarchy-grok-build: manage and launch Grok Build (xAI's terminal coding agent, `grok`).
 #
 #   omarchy-grok-build                 interactive manager
-#   omarchy-grok-build open [args]     open `grok` in the default Omarchy terminal
+#   omarchy-grok-build open [args]     open `grok` in the focused terminal's folder
+#                                      (--dir D, --home, --pick; extra args go to grok)
+#   omarchy-grok-build dispatch        give Grok a task to run in the background on a
+#                                      project; a notification says when it is done
+#                                      (--task T, --dir D, --mode read|worktree|edit)
+#   omarchy-grok-build resume [ID]     reopen a recent Grok session in its folder
+#   omarchy-grok-build jobs            recent dispatched tasks
+#   omarchy-grok-build agents [--json] running / waiting agents and today's tokens
 #   omarchy-grok-build install|update  install or update Grok Build (idempotent, no root)
 #   omarchy-grok-build status [--json] installed / latest version, integration state
 #   omarchy-grok-build login           sign in (browser, or --device-auth)
-#   omarchy-grok-build integrate       add the menu entries and keybinding (asks first)
-#   omarchy-grok-build unintegrate     remove them again
+#   omarchy-grok-build integrate       add the menu entries and keybindings (asks first);
+#                                      `integrate hooks` adds the optional waiting-count hook
+#   omarchy-grok-build unintegrate     remove all of them again
 #   omarchy-grok-build uninstall       unintegrate, disable the bar icon, optionally remove grok
 #   omarchy-grok-build doctor          check the setup
 #
@@ -20,6 +28,8 @@ SELF=$(readlink -f "${BASH_SOURCE[0]}")
 PLUGIN_DIR=$(dirname "$(dirname "$SELF")")
 FETCH="$PLUGIN_DIR/lib/grokfetch.py"
 INTEGRATE="$PLUGIN_DIR/lib/integrate.py"
+AGENTS="$PLUGIN_DIR/lib/agents.py"
+JOBS="$PLUGIN_DIR/lib/jobs.py"
 VERSION=$(jq -r '.version // "unknown"' "$PLUGIN_DIR/manifest.json" 2>/dev/null || echo unknown)
 PLUGIN_ID=$(jq -r '.id // empty' "$PLUGIN_DIR/manifest.json" 2>/dev/null || true)
 
@@ -28,7 +38,9 @@ LATEST_CACHE="$STATE_DIR/latest.json"
 VERSION_CACHE="$STATE_DIR/version-cache"
 CHANNEL="${GROK_BUILD_CHANNEL:-stable}"
 CHECK_HOURS="${GROK_BUILD_CHECK_HOURS:-6}"
-DEFAULT_KEYS="SUPER + SHIFT + K"
+CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-grok-build/config"
+APP_ID="org.omarchy.grok"
+GLYPH=$'\xf3\xb0\x9a\xa9' # nf-md-robot, as on the bar
 
 die() {
   echo "omarchy-grok-build: $*" >&2
@@ -42,12 +54,91 @@ need_tools() {
   have jq || die "jq is required"
 }
 
-notify() {
+notify() { # notify "headline" ["body"]
   if have omarchy-notification-send; then
-    omarchy-notification-send "Grok Build" "$1" >/dev/null 2>&1 || true
+    omarchy-notification-send -g "$GLYPH" "$1" "${2:-}" >/dev/null 2>&1 ||
+      omarchy-notification-send "$1" "${2:-}" >/dev/null 2>&1 || true
+  elif have notify-send; then
+    notify-send -a "Grok Build" -- "$1" "${2:-}" >/dev/null 2>&1 || true
   else
-    echo "$1" >&2
+    echo "$1${2:+: $2}" >&2
   fi
+}
+
+# Optional settings, KEY=VALUE lines; read, never sourced.
+cfg() { # cfg key default
+  local value=""
+  if [[ -r $CONFIG_FILE ]]; then
+    value=$(awk -F= -v k="$1" '$1 ~ "^[[:space:]]*"k"[[:space:]]*$" { sub(/^[^=]*=[[:space:]]*/, ""); v=$0 } END { print v }' "$CONFIG_FILE")
+    value=${value%\"}
+    value=${value#\"}
+  fi
+  echo "${value:-$2}"
+}
+
+interactive() { [[ -t 0 && -t 1 ]]; }
+
+# Text input: gum in a terminal, Omarchy's own menu prompt on the desktop.
+# Returns 2 when neither is available, so the caller can reopen itself in a terminal.
+ui_input() { # ui_input "prompt" ["placeholder"]
+  if interactive && have gum; then
+    gum input --width 0 --char-limit 4000 --prompt "> " --header "$1" --placeholder "${2:-}"
+  elif ! interactive && have omarchy-menu-input && have omarchy-shell; then
+    omarchy-menu-input "$1" --width 640
+  else
+    return 2
+  fi
+}
+
+# Pick a row. Rows are "glyph<TAB>label<TAB>subtext<TAB>key"; prints the chosen key.
+# Omarchy's menu shows the glyph, the label and the subtext under it.
+ui_select() { # ui_select "prompt" rows...
+  local prompt=$1 picked i
+  shift
+  (($#)) || return 1
+  local rows=("$@") shown=()
+  for i in "${rows[@]}"; do shown+=("$(cut -f1-3 <<<"$i")"); done
+  if interactive && have gum; then
+    local labels=()
+    for i in "${rows[@]}"; do labels+=("$(cut -f2 <<<"$i")  $(cut -f3 <<<"$i" | sed "s|^$HOME|~|")"); done
+    picked=$(printf '%s\n' "${labels[@]}" | gum choose --header "$prompt" --height 15) || return 1
+    for i in "${!labels[@]}"; do
+      [[ ${labels[i]} == "$picked" ]] && { cut -f4 <<<"${rows[i]}"; return 0; }
+    done
+    return 1
+  elif ! interactive && have omarchy-menu-select && have omarchy-shell; then
+    picked=$(omarchy-menu-select "$prompt" "${shown[@]}" -- --width 640) || return 1
+    for i in "${!rows[@]}"; do
+      [[ $(cut -f2,3 <<<"${rows[i]}") == "$picked" || $(cut -f2 <<<"${rows[i]}") == "$picked" ]] && { cut -f4 <<<"${rows[i]}"; return 0; }
+    done
+    return 1
+  else
+    return 2
+  fi
+}
+
+# Reopen this command in a floating Omarchy terminal (no desktop menu to ask in).
+in_terminal() {
+  have omarchy-launch-floating-terminal-with-presentation || die "run this from a terminal: omarchy-grok-build $*"
+  exec omarchy-launch-floating-terminal-with-presentation "$(printf '%q ' "$SELF" "$@")"
+}
+
+# Launch grok in DIR in the default Omarchy terminal.
+launch_grok() { # launch_grok dir args...
+  local dir=$1 bin
+  shift
+  bin=$(find_grok) || die "Grok Build is not installed; run: omarchy-grok-build install"
+  cd "$dir" || die "cannot open $dir"
+  if have omarchy-launch-tui; then
+    exec omarchy-launch-tui --app-id="$APP_ID" --title="Grok Build" "$bin" "$@"
+  elif have xdg-terminal-exec; then
+    exec xdg-terminal-exec "$bin" "$@"
+  fi
+  die "no terminal launcher found (omarchy-launch-tui / xdg-terminal-exec)"
+}
+
+signed_in() { # existence only; auth.json is never read
+  [[ -s ${GROK_HOME:-$HOME/.grok}/auth.json || -n ${XAI_API_KEY:-} ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -182,27 +273,257 @@ cmd_status() {
   echo "  latest    : ${latest:-unknown}$([[ $update == true ]] && echo '  <- update available')"
   echo "  signed in : $logged"
   echo "  menu      : $(jq -r 'if .menu then "yes" else "no" end' <<<"$integ")"
-  echo "  keybinding: $(jq -r 'if .keybinding then "yes (" + .keys + ")" else "no" end' <<<"$integ")"
+  echo "  keys      : $(jq -r 'if .keybinding then ([.bindings | to_entries[] | .key + " " + .value] | join(", ")) else "no" end' <<<"$integ")"
+  echo "  hook      : $(jq -r 'if .hooks then "yes (bar counts sessions waiting for you)" else "no" end' <<<"$integ")"
 }
 
 # ---------------------------------------------------------------------------
 # open / install / update / login
 # ---------------------------------------------------------------------------
 cmd_open() {
-  local bin
+  local where=auto dir="" bin
+  while (($#)); do
+    case $1 in
+    --dir)
+      dir=${2:?--dir needs a folder}
+      shift
+      ;;
+    --dir=*) dir=${1#--dir=} ;;
+    --home) where=home ;;
+    --pick) where=pick ;;
+    --here) where=auto ;;
+    --) shift; break ;;
+    *) break ;;
+    esac
+    shift
+  done
   if ! bin=$(find_grok); then
-    notify "Grok Build isn't installed yet. Installing it now."
+    notify "Grok Build isn't installed yet" "Installing it now."
     have omarchy-launch-floating-terminal-with-presentation || die "Grok Build is not installed; run: omarchy-grok-build install"
     exec omarchy-launch-floating-terminal-with-presentation "$(printf '%q' "$SELF") install"
   fi
-  # Agents refuse to remember trust for $HOME, so a keypress from $HOME starts in the work folder.
-  [[ $PWD == "$HOME" && -d $HOME/Work ]] && cd "$HOME/Work" || true
-  if have omarchy-launch-tui; then
-    exec omarchy-launch-tui --app-id=org.omarchy.grok --title="Grok Build" "$bin" "$@"
-  elif have xdg-terminal-exec; then
-    exec xdg-terminal-exec "$bin" "$@"
+  if [[ -z $dir && $where == auto ]]; then
+    # The folder of the shell in the focused terminal window (Omarchy's own rule).
+    dir=$(python3 "$AGENTS" focused-cwd 2>/dev/null) || dir=""
   fi
-  die "no terminal launcher found (omarchy-launch-tui / xdg-terminal-exec)"
+  if [[ -z $dir ]] && [[ $where == pick || ($where == auto && $(cfg open_fallback home) == picker) ]]; then
+    dir=$(pick_project "Open Grok Build in") || dir=""
+    [[ -n $dir || $where == auto ]] || return 0
+  fi
+  if [[ -z $dir ]]; then
+    dir=$HOME
+    # Grok asks for folder trust in every folder but $HOME; ~/Work is Omarchy's usual project root.
+    [[ -d $HOME/Work && $(cfg open_fallback home) == work ]] && dir=$HOME/Work
+  fi
+  [[ -d $dir ]] || die "not a folder: $dir"
+  launch_grok "$dir" "$@"
+}
+
+project_rows() { # project_rows [first-dir]
+  local line path name ago focused
+  while IFS= read -r line; do
+    path=$(jq -r '.path' <<<"$line")
+    name=$(jq -r '.name' <<<"$line")
+    focused=$(jq -r '.focused' <<<"$line")
+    ago=$(jq -r '.ago // ""' <<<"$line")
+    if [[ $focused == true ]]; then
+      printf '\xef\x84\xa0\t%s  (focused terminal)\t%s\t%s\n' "$name" "${path/#$HOME/\~}" "$path"
+    else
+      printf '\xef\x81\xbb\t%s%s\t%s\t%s\n' "$name" "${ago:+  · $ago}" "${path/#$HOME/\~}" "$path"
+    fi
+  done < <(python3 "$AGENTS" projects --limit 15 ${1:+--first "$1"} 2>/dev/null)
+}
+
+pick_project() { # pick_project "prompt" -> folder
+  local focused rows=()
+  focused=$(python3 "$AGENTS" focused-cwd 2>/dev/null) || focused=""
+  mapfile -t rows < <(project_rows "$focused")
+  rows+=($'\xef\x80\x95\tHome folder\t~\t'"$HOME")
+  ui_select "$1" "${rows[@]}"
+}
+
+# ---------------------------------------------------------------------------
+# quick dispatch
+# ---------------------------------------------------------------------------
+cmd_dispatch() {
+  need_tools
+  local task="" dir="" mode="" ask_mode taskfile out rc bin args=("$@")
+  while (($#)); do
+    case $1 in
+    --task)
+      task=${2:?--task needs text}
+      shift
+      ;;
+    --task-file)
+      task=$(cat -- "${2:?--task-file needs a file}") || die "cannot read $2"
+      shift
+      ;;
+    --dir)
+      dir=${2:?--dir needs a folder}
+      shift
+      ;;
+    --mode)
+      mode=${2:?--mode needs read, worktree or edit}
+      shift
+      ;;
+    *) die "dispatch: unknown option $1" ;;
+    esac
+    shift
+  done
+  if ! bin=$(find_grok); then
+    notify "Grok Build isn't installed yet" "Install it first: omarchy-grok-build install"
+    return 1
+  fi
+  if ! signed_in; then
+    notify "Sign in to Grok first" "Opening the sign-in."
+    cmd_login
+    return 0
+  fi
+
+  if [[ -z $task ]]; then
+    task=$(ui_input "Grok task" "e.g. Find why the tests in api/ fail and explain the fix")
+    rc=$?
+    ((rc == 2)) && in_terminal dispatch "${args[@]}"
+    ((rc == 0)) || return 0
+  fi
+  [[ -n ${task//[[:space:]]/} ]] || return 0
+
+  if [[ -z $dir ]]; then
+    dir=$(pick_project "Run it in")
+    rc=$?
+    ((rc == 2)) && in_terminal dispatch --task "$task" "${args[@]}"
+    ((rc == 0)) || return 0
+  fi
+  [[ -d $dir ]] || die "not a folder: $dir"
+
+  if [[ -z $mode ]]; then
+    mode=$(cfg dispatch_mode read)
+    ask_mode=$(cfg dispatch_ask_mode yes)
+    if [[ $ask_mode != no ]]; then
+      local rows=() m
+      for m in "$mode" read worktree edit; do
+        [[ " ${rows[*]} " == *$'\t'"$m "* ]] && continue
+        case $m in
+        read) rows+=($'\xef\x81\xae\tRead-only\tLooks and reports. Edits and commands are refused.\tread') ;;
+        worktree) rows+=($'\xee\x9c\xa5\tEdit in a new git worktree\tYour checkout stays as is. Other commands are refused.\tworktree') ;;
+        edit) rows+=($'\xef\x81\x84\tEdit files in place\tSandboxed to the project. Other commands are refused.\tedit') ;;
+        esac
+      done
+      mode=$(ui_select "Permissions" "${rows[@]}")
+      rc=$?
+      ((rc == 2)) && in_terminal dispatch --task "$task" --dir "$dir" "${args[@]}"
+      ((rc == 0)) || return 0
+    fi
+  fi
+  case $mode in read | worktree | edit) ;; *) die "unknown mode $mode (read, worktree, edit)" ;; esac
+
+  taskfile=$(mktemp "${TMPDIR:-/tmp}/grok-task.XXXXXX") || die "mktemp failed"
+  chmod 600 "$taskfile"
+  printf '%s\n' "$task" >"$taskfile"
+  out=$(python3 "$JOBS" start --dir "$dir" --mode "$mode" --task-file "$taskfile" --grok "$bin" --launcher "$SELF" 2>&1)
+  rc=$?
+  rm -f "$taskfile"
+  if ((rc != 0)); then
+    notify "Grok task not started" "$out"
+    echo "$out" >&2
+    return 1
+  fi
+  local project
+  project=$(jq -r '.project' <<<"$out")
+  if have omarchy-notification-send; then
+    omarchy-notification-send -g "$GLYPH" --transient "Grok is working on $project" "$task" >/dev/null 2>&1 || notify "Grok is working on $project" "$task"
+  else
+    notify "Grok is working on $project" "$task"
+  fi
+  interactive && echo "Started: $(jq -r '.id' <<<"$out") ($mode) in $dir"
+  return 0
+}
+
+job_json() { python3 "$JOBS" show "$1"; }
+
+cmd_job_open() { # job-open ID: resume the job's session in its folder
+  local id=${1:?job id} job status sid dir
+  job=$(job_json "$id") || die "no such job: $id"
+  status=$(jq -r '.status' <<<"$job")
+  if [[ $status == running || $status == starting ]]; then
+    notify "Grok is still working" "Showing what it has so far."
+    cmd_job_result "$id" # execs a pager
+  fi
+  # Never started (bad config, grok missing): there is no session to resume.
+  [[ $(jq -r '.error // empty' <<<"$job") ]] && cmd_job_result "$id"
+  sid=$(jq -r '.sessionId' <<<"$job")
+  dir=$(jq -r '.resultCwd // .dir' <<<"$job")
+  [[ -d $dir ]] || dir=$(jq -r '.dir' <<<"$job")
+  launch_grok "$dir" --resume "$sid"
+}
+
+cmd_job_result() { # job-result ID: read the answer in a pager
+  local id=${1:?job id} file
+  job_json "$id" >/dev/null || die "no such job: $id"
+  file="$STATE_DIR/jobs/$id/result.md"
+  [[ -r $file ]] || file="$STATE_DIR/jobs/$id/runner.log"
+  if interactive; then
+    exec less -R "$file"
+  elif have omarchy-launch-tui; then
+    exec omarchy-launch-tui --app-id=org.omarchy.grok-result --title="Grok result" less -R "$file"
+  fi
+  die "no terminal launcher found"
+}
+
+cmd_jobs() { # cmd_jobs [--list]
+  need_tools
+  local line rows=() id list=${1:-}
+  while IFS= read -r line; do
+    rows+=("$(jq -r '[(if .status == "running" then "\uf110" elif .status == "done" then "\uf00c" else "\uf00d" end),
+      (.project + " · " + .status), (.task | gsub("\\s+"; " ") | .[0:80]), .id] | join("\t")' <<<"$line")")
+  done < <(python3 "$JOBS" list --limit 20)
+  if ((${#rows[@]} == 0)); then
+    echo "No dispatched tasks yet. Start one with: omarchy-grok-build dispatch"
+    return 0
+  fi
+  if [[ $list == --list ]] || { ! interactive && ! have omarchy-menu-select; }; then
+    printf '%s\n' "${rows[@]}" | cut -f2-4
+    return 0
+  fi
+  id=$(ui_select "Dispatched tasks" "${rows[@]}") || return 0
+  cmd_job_open "$id"
+}
+
+# ---------------------------------------------------------------------------
+# resume
+# ---------------------------------------------------------------------------
+cmd_resume() {
+  need_tools
+  local id=${1:-} line rows=() cwd rc
+  if [[ -z $id ]]; then
+    # Title, project and age in the label; the key is the session id.
+    while IFS= read -r line; do
+      rows+=("$(jq -r '["\uf1da", (.title | .[0:70]), (.project + " · " + .ago), .sessionId] | join("\t")' <<<"$line")")
+    done < <(python3 "$AGENTS" sessions --limit 20)
+    if ((${#rows[@]} == 0)); then
+      notify "No Grok sessions yet" "Open Grok Build once and they will show up here."
+      return 0
+    fi
+    id=$(ui_select "Resume a Grok session" "${rows[@]}")
+    rc=$?
+    ((rc == 2)) && in_terminal resume
+    ((rc == 0)) || return 0
+  fi
+  [[ $id =~ ^[A-Za-z0-9._-]{1,128}$ ]] || die "not a session id: $id"
+  cwd=$(python3 "$AGENTS" sessions --limit 500 | jq -r --arg id "$id" 'select(.sessionId == $id) | .cwd' | head -1)
+  if [[ -z $cwd ]]; then
+    notify "Session not found" "$id"
+    return 1
+  fi
+  if [[ ! -d $cwd ]]; then
+    notify "That session's folder is gone" "$cwd"
+    return 1
+  fi
+  launch_grok "$cwd" --resume "$id"
+}
+
+cmd_agents() {
+  python3 "$AGENTS" status "$@"
 }
 
 cmd_install() { # also `update`
@@ -270,12 +591,12 @@ confirm() { # confirm "question"
 
 cmd_integrate() {
   need_tools
-  local what=all keys="$DEFAULT_KEYS" force=() yes=0
+  local what=all keys=() force=() yes=0 integ
   while (($#)); do
     case $1 in
-    menu | keybinding | all) what=$1 ;;
-    --keys)
-      keys=${2:?--keys needs a value}
+    menu | keybinding | keybindings | hooks | all) what=${1%s}; [[ $1 == hooks ]] && what=hooks ;;
+    --keys | --dispatch-keys | --resume-keys)
+      keys+=("$1" "${2:?$1 needs a value}")
       shift
       ;;
     --force) force=(--force) ;;
@@ -284,18 +605,39 @@ cmd_integrate() {
     esac
     shift
   done
+  [[ $what == keybindings ]] && what=keybinding
   if ((!yes)); then
-    echo "This will edit your own Omarchy config, between marker lines, and nothing else:"
-    [[ $what != keybinding ]] && echo "  menu       -> ~/.config/omarchy/extensions/omarchy-menu.jsonc  (Trigger > Grok Build, Update > Grok Build)"
-    [[ $what != menu ]] && echo "  keybinding -> ~/.config/hypr/bindings.lua  ($keys)"
-    echo "A copy of each file is saved first. Undo any time with: omarchy-grok-build unintegrate"
+    integ=$(python3 "$INTEGRATE" status 2>/dev/null || echo '{}')
+    if [[ $what == hooks ]]; then
+      cat <<'EOF'
+This adds one file of its own, ~/.grok/hooks/omarchy-grok-build.json, so the bar can
+count Grok sessions that are waiting for your answer (Grok keeps that in memory only).
+The hook writes a small marker under ~/.local/state; it never blocks or changes Grok.
+
+Note, from Grok's docs: while any personal hook exists, Grok asks you to trust each
+project folder once (not your home folder) before it runs hooks there.
+Remove it any time with: omarchy-grok-build unintegrate hooks
+EOF
+    else
+      echo "This will edit your own Omarchy config, between marker lines, and nothing else:"
+      [[ $what != keybinding ]] && echo "  menu        -> ~/.config/omarchy/extensions/omarchy-menu.jsonc  (Grok Build, Dispatch, Resume, Update)"
+      if [[ $what != menu ]]; then
+        echo "  keybindings -> ~/.config/hypr/bindings.lua"
+        echo "                 open in focused terminal's folder: $(jq -r '.bindings.open // .defaultBindings.open' <<<"$integ")"
+        echo "                 dispatch a task:                   $(jq -r '.bindings.dispatch // .defaultBindings.dispatch' <<<"$integ")"
+        echo "                 resume a session:                  $(jq -r '.bindings.resume // .defaultBindings.resume' <<<"$integ")"
+        ((${#keys[@]})) && echo "                 overrides: ${keys[*]}"
+        echo "                 (a combination you or Omarchy already use is skipped, never replaced)"
+      fi
+      echo "A copy of each file is saved first. Undo any time with: omarchy-grok-build unintegrate"
+    fi
     confirm "Apply?" || {
       echo "Nothing changed."
       return 0
     }
   fi
-  python3 "$INTEGRATE" add "$what" --keys "$keys" "${force[@]}" || return $?
-  if [[ $what != menu ]] && have hyprctl; then
+  python3 "$INTEGRATE" add "$what" "${keys[@]}" "${force[@]}" || return $?
+  if [[ $what == keybinding || $what == all ]] && have hyprctl; then
     hyprctl reload >/dev/null 2>&1 || true
   fi
 }
@@ -318,7 +660,7 @@ cmd_uninstall() {
     shift
   done
   if ((!yes)); then
-    echo "This removes the menu entries and keybinding this plugin added, and hides its bar icon."
+    echo "This removes the menu entries, keybindings and Grok hook this plugin added, and hides its bar icon."
     ((remove_grok)) && echo "It also removes the Grok Build program this plugin installed (never your sign-in, settings or sessions in ~/.grok)."
     confirm "Continue?" || {
       echo "Nothing changed."
@@ -391,24 +733,32 @@ cmd_menu() {
     integ=$(python3 "$INTEGRATE" status 2>/dev/null || echo '{}')
     has_menu=$(jq -r '.menu' <<<"$integ")
     has_bind=$(jq -r '.keybinding' <<<"$integ")
-    local items=("Open Grok Build" "Install / update Grok Build" "Sign in (grok login)")
-    [[ $has_bind == true ]] && items+=("Remove keybinding") || items+=("Add keybinding ($DEFAULT_KEYS)")
+    local has_hooks
+    has_hooks=$(jq -r '.hooks' <<<"$integ")
+    local items=("Open Grok Build" "Dispatch a task" "Resume a session" "Dispatched tasks"
+      "Install / update Grok Build" "Sign in (grok login)")
+    [[ $has_bind == true ]] && items+=("Remove keybindings") || items+=("Add keybindings")
     [[ $has_menu == true ]] && items+=("Remove menu entries") || items+=("Add menu entries")
+    [[ $has_hooks == true ]] && items+=("Remove waiting-count hook") || items+=("Add waiting-count hook (bar)")
     items+=("Check setup (doctor)" "Quit")
     choice=$(printf '%s\n' "${items[@]}" | gum choose --header "Grok Build") || return 0
     case $choice in
-    "Open Grok Build") cmd_open ;;
+    "Open Grok Build") (cmd_open --pick) ;;
+    "Dispatch a task") (cmd_dispatch); pause ;;
+    "Resume a session") (cmd_resume) ;;
+    "Dispatched tasks") (cmd_jobs) ;;
     "Install / update"*)
       cmd_install
       pause
       ;;
     "Sign in"*) cmd_login ;;
-    "Add keybinding"*)
-      keys=$(gum input --value "$DEFAULT_KEYS" --header "Key combination") || continue
-      cmd_integrate keybinding --keys "$keys"
+    "Add keybindings")
+      cmd_integrate keybinding
       pause
       ;;
-    "Remove keybinding") cmd_unintegrate keybinding; pause ;;
+    "Remove keybindings") cmd_unintegrate keybinding; pause ;;
+    "Add waiting-count hook"*) cmd_integrate hooks; pause ;;
+    "Remove waiting-count hook") cmd_unintegrate hooks; pause ;;
     "Add menu entries") cmd_integrate menu; pause ;;
     "Remove menu entries") cmd_unintegrate menu; pause ;;
     "Check setup"*) cmd_doctor; pause ;;
@@ -418,7 +768,7 @@ cmd_menu() {
 }
 
 usage() {
-  sed -n '3,15p' "$SELF" | sed 's/^# \{0,1\}//'
+  sed -n '3,25p' "$SELF" | sed 's/^# \{0,1\}//'
 }
 
 main() {
@@ -427,6 +777,12 @@ main() {
   case $cmd in
   menu | manage) cmd_menu "$@" ;;
   open | launch) cmd_open "$@" ;;
+  dispatch | task) cmd_dispatch "$@" ;;
+  resume) cmd_resume "$@" ;;
+  jobs) cmd_jobs "$@" ;;
+  job-open) cmd_job_open "$@" ;;
+  job-result) cmd_job_result "$@" ;;
+  agents) cmd_agents "$@" ;;
   install | update) cmd_install "$@" ;;
   status) cmd_status "$@" ;;
   login) cmd_login "$@" ;;

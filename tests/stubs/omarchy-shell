@@ -1,0 +1,3 @@
+#!/bin/bash
+# test stub: present, so the desktop menu helpers count as available
+exit 0

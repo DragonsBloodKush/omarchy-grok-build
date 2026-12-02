@@ -1,0 +1,7 @@
+#!/bin/bash
+# test stub: answers with $STUB_INPUT (cancel when empty)
+printf '%s' "omarchy-menu-input" >>"${STUB_LOG:-/dev/null}"
+for a in "$@"; do printf ' [%s]' "$a" >>"${STUB_LOG:-/dev/null}"; done
+printf '\n' >>"${STUB_LOG:-/dev/null}"
+[[ -n ${STUB_INPUT:-} ]] || exit 1
+printf '%s\n' "$STUB_INPUT"

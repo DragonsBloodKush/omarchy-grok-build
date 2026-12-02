@@ -1,5 +1,9 @@
 #!/bin/bash
-# test stub: records its invocation
+# test stub: records its invocation; refuses --action when STUB_NO_ACTIONS=1 (older Omarchy)
+if [[ ${STUB_NO_ACTIONS:-0} == 1 && " $* " == *" --action "* ]]; then
+  echo "Unknown option: --action" >&2
+  exit 1
+fi
 printf '%s' "omarchy-notification-send" >>"${STUB_LOG:-/dev/null}"
 for a in "$@"; do printf ' [%s]' "$a" >>"${STUB_LOG:-/dev/null}"; done
 printf '\n' >>"${STUB_LOG:-/dev/null}"

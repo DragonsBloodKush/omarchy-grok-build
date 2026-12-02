@@ -1,0 +1,19 @@
+#!/bin/bash
+# test stub: picks, for each call in turn, the first option whose label matches the
+# next line of $STUB_PICKS (a file); returns "label<TAB>subtext" like the real one.
+printf '%s' "omarchy-menu-select" >>"${STUB_LOG:-/dev/null}"
+for a in "$@"; do printf ' [%s]' "$a" >>"${STUB_LOG:-/dev/null}"; done
+printf '\n' >>"${STUB_LOG:-/dev/null}"
+want=$(head -1 "${STUB_PICKS:-/dev/null}" 2>/dev/null)
+[[ -n $want ]] || exit 1
+sed -i '1d' "$STUB_PICKS"
+shift
+for opt in "$@"; do
+  [[ $opt == -- ]] && break
+  label=$(cut -f2 <<<"$opt")
+  if [[ $label == *"$want"* ]]; then
+    printf '%s\n' "$(cut -f2- <<<"$opt")"
+    exit 0
+  fi
+done
+exit 1

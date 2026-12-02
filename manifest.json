@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "id": "puna1.grok-build",
   "name": "Grok Build",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "puna1",
   "license": "MIT",
   "homepage": "https://x.ai/build",
-  "description": "Install, update and launch Grok Build (xAI's terminal coding agent) from the Omarchy bar, menu and a keybinding. Checksum-verified install, no root.",
+  "description": "Install, update and launch Grok Build (xAI's terminal coding agent) from the Omarchy bar, menu and keybindings: open it in the focused terminal's folder, dispatch background tasks with a desktop notification when done, resume recent sessions, and see running agents and today's tokens. Checksum-verified install, no root.",
   "kinds": [
     "bar-widget"
   ],
@@ -15,7 +15,7 @@
   },
   "barWidget": {
     "displayName": "Grok Build",
-    "description": "Shows whether Grok Build is installed or has an update. Click to open it in your terminal, right-click to manage it.",
+    "description": "Running Grok agents, ones waiting for you, and today's tokens, from Grok's local files. Click to open Grok in the focused terminal's folder, middle-click to dispatch a task, right-click to manage.",
     "category": "AI",
     "aliases": [
       "grok",
@@ -28,9 +28,36 @@
     "defaults": {
       "showVersion": false,
       "checkForUpdates": true,
-      "checkIntervalHours": 6
+      "checkIntervalHours": 6,
+      "showAgents": true,
+      "showTokens": true,
+      "agentPollSeconds": 10
     },
     "schema": [
+      {
+        "key": "showAgents",
+        "type": "boolean",
+        "label": "Show running and waiting agents",
+        "defaultValue": true,
+        "description": "Count of running Grok agents and, with the optional hook, ones waiting for your answer (shown as !n)."
+      },
+      {
+        "key": "showTokens",
+        "type": "boolean",
+        "label": "Show today's tokens",
+        "defaultValue": true,
+        "description": "Tokens Grok used today, summed from its local usage files. Read locally; nothing is sent."
+      },
+      {
+        "key": "agentPollSeconds",
+        "type": "integer",
+        "label": "Agent refresh (seconds)",
+        "min": 3,
+        "max": 120,
+        "step": 1,
+        "defaultValue": 10,
+        "description": "How often to re-read Grok's local files. Each read is a handful of file checks."
+      },
       {
         "key": "showVersion",
         "type": "boolean",

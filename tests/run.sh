@@ -81,7 +81,8 @@ if command -v shellcheck >/dev/null; then
   expect "shellcheck bin/omarchy-grok-build" shellcheck -x "$ROOT/bin/omarchy-grok-build"
   expect "shellcheck tests/run.sh" shellcheck -x -e SC2154 "$T/run.sh"
 else skp "shellcheck not installed"; fi
-expect "python compiles" python3 -m py_compile "$ROOT/lib/grokfetch.py" "$ROOT/lib/integrate.py" "$T/fake_server.py" "$T/lua_check.py"
+expect "python compiles" python3 -m py_compile "$ROOT/lib/grokfetch.py" "$ROOT/lib/integrate.py" "$ROOT/lib/agents.py" "$ROOT/lib/jobs.py" "$T/fake_server.py" "$T/lua_check.py" "$T/fake_grok_headless.py"
+expect "jobs.py never passes always-approve / bypassPermissions" bash -c "! grep -nE '\"--always-approve\"|\"--yolo\"|\"bypassPermissions\"' '$ROOT/lib/jobs.py' '$ROOT/bin/omarchy-grok-build'"
 expect "manifest.json is valid JSON" jq -e . "$ROOT/manifest.json"
 expect "no symlinks in the repository" bash -c "[[ -z \$(find '$ROOT' -name .git -prune -o -type l -print -quit) ]]"
 expect "entry-point exists and CLI is executable" bash -c "test -f '$ROOT/BarWidget.qml' && test -x '$ROOT/bin/omarchy-grok-build'"
@@ -113,6 +114,8 @@ expect "menu file is still valid JSONC" bash -c "$(declare -f strip_jsonc); stri
 expect "menu rows: Trigger and Update entries, gated on plugin being enabled" bash -c "
   grep -q '\"trigger.grok-build\"' '$HOME/.config/omarchy/extensions/omarchy-menu.jsonc' &&
   grep -q '\"update.grok-build\"' '$HOME/.config/omarchy/extensions/omarchy-menu.jsonc' &&
+  grep -q '\"trigger.grok-build-dispatch\"' '$HOME/.config/omarchy/extensions/omarchy-menu.jsonc' &&
+  grep -q '\"trigger.grok-build-resume\"' '$HOME/.config/omarchy/extensions/omarchy-menu.jsonc' &&
   grep -q 'shell.json' '$HOME/.config/omarchy/extensions/omarchy-menu.jsonc'"
 expect "user's own entries and comments survive" bash -c "grep -q 'personal.notes' '$HOME/.config/omarchy/extensions/omarchy-menu.jsonc' && grep -q 'Extend the Quickshell Omarchy menu' '$HOME/.config/omarchy/extensions/omarchy-menu.jsonc'"
 expect "user's own binding survives" grep -q 'SUPER + ALT + J' "$HOME/.config/hypr/bindings.lua"
@@ -121,13 +124,20 @@ expect "status reports both integrations" bash -c "[[ \$('$P/bin/omarchy-grok-bu
 HASH1="$(sha256sum "$HOME/.config/hypr/bindings.lua" "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc")"
 CLI integrate all --yes >/dev/null 2>&1
 expect "integrate is idempotent (files byte-identical on re-run)" bash -c "[[ \"\$(sha256sum '$HOME/.config/hypr/bindings.lua' '$HOME/.config/omarchy/extensions/omarchy-menu.jsonc')\" == \"$HASH1\" ]]"
-CLI integrate keybinding --yes --keys "SUPER + CTRL + SHIFT + K" >/dev/null 2>&1
-expect "re-binding to another combo replaces the block (still one)" bash -c "[[ \$(grep -c '>>> omarchy-grok-build >>>' '$HOME/.config/hypr/bindings.lua') == 1 ]] && grep -q 'SUPER + CTRL + SHIFT + K' '$HOME/.config/hypr/bindings.lua'"
+expect "three bindings by default: open, dispatch, resume" bash -c "
+  grep -q '{ \"SUPER + SHIFT + K\", \"Grok Build\", \"open\" }' '$HOME/.config/hypr/bindings.lua' &&
+  grep -q '{ \"SUPER + ALT + SHIFT + K\", \"Grok Build: dispatch a task\", \"dispatch\" }' '$HOME/.config/hypr/bindings.lua' &&
+  grep -q '{ \"SUPER + CTRL + SHIFT + K\", \"Grok Build: resume a session\", \"resume\" }' '$HOME/.config/hypr/bindings.lua'"
+CLI integrate keybinding --yes --keys "SUPER + CTRL + ALT + K" >/dev/null 2>&1
+expect "re-binding to another combo replaces the block (still one), others kept" bash -c "[[ \$(grep -c '>>> omarchy-grok-build >>>' '$HOME/.config/hypr/bindings.lua') == 1 ]] && grep -q '\"SUPER + CTRL + ALT + K\", \"Grok Build\"' '$HOME/.config/hypr/bindings.lua' && grep -q 'SUPER + ALT + SHIFT + K' '$HOME/.config/hypr/bindings.lua'"
 CLI integrate keybinding --yes >/dev/null 2>&1
+expect "a later plain re-run keeps the combo you chose" grep -q '"SUPER + CTRL + ALT + K", "Grok Build"' "$HOME/.config/hypr/bindings.lua"
+expect_fail "the same combo for two actions is refused" CLI integrate keybinding --yes --dispatch-keys "SUPER + CTRL + ALT + K"
+CLI integrate keybinding --yes --keys "SUPER + SHIFT + K" >/dev/null 2>&1
 
 LUAPY=${LUPA_PYTHON:-python3}
 if "$LUAPY" -c 'import lupa' 2>/dev/null; then
-  expect "Lua block parses and binds when plugin enabled+present" "$LUAPY" "$T/lua_check.py" "$HOME/.config/hypr/bindings.lua" "$HOME" bound
+  expect "Lua block parses and binds all three when plugin enabled+present" "$LUAPY" "$T/lua_check.py" "$HOME/.config/hypr/bindings.lua" "$HOME" bound:3
   printf '{"bar":{"layout":{"right":[]}}}\n' >"$HOME/.config/omarchy/shell.json"
   expect "Lua block binds nothing once plugin is disabled (id gone from shell.json)" "$LUAPY" "$T/lua_check.py" "$HOME/.config/hypr/bindings.lua" "$HOME" unbound
   printf '{"x":["%s"]}\n' "$PID" >"$HOME/.config/omarchy/shell.json"
@@ -320,14 +330,265 @@ printf '#!/bin/sh\n[ "$1" = "-Qo" ] && exit 0\nexit 1\n' >"$WORK/fakeusr/bin/pac
 export PATH="$WORK/fakeusr/bin:$PATH"
 expect "package-managed grok is detected and left to the package manager" bash -c "[[ \$('$P/bin/omarchy-grok-build' status --json --no-check | jq -r .source) == package ]] && '$P/bin/omarchy-grok-build' update | grep -q 'omarchy update' && [[ ! -e '$HOME/.grok/bin/grok' ]]"
 
+# --------------------------------------------------------------------------
+section "keybindings: conflicts, upgrade from 0.1"
+new_home keys
+B0=$(sha256sum "$HOME/.config/hypr/bindings.lua" | cut -d' ' -f1)
+printf 'o.bind("SUPER + ALT + SHIFT + K", "My own", "true")\n' >>"$HOME/.config/hypr/bindings.lua"
+K0=$(sha256sum "$HOME/.config/hypr/bindings.lua" | cut -d' ' -f1)
+OUT=$(CLI integrate keybinding --yes 2>&1)
+expect "a default combo you already use is skipped, never replaced" bash -c "grep -q 'Skipped Grok Build: dispatch a task' <<<\"\$1\" && ! grep -q '\"dispatch\" }' '$HOME/.config/hypr/bindings.lua' && grep -q '\"open\" }' '$HOME/.config/hypr/bindings.lua'" _ "$OUT"
+expect "your own binding is still there, once" bash -c "[[ \$(grep -c 'SUPER + ALT + SHIFT + K' '$HOME/.config/hypr/bindings.lua') == 1 ]]"
+CLI unintegrate keybinding >/dev/null 2>&1
+expect "...and unintegrate restores the file exactly" bash -c "[[ \$(sha256sum '$HOME/.config/hypr/bindings.lua' | cut -d' ' -f1) == $K0 ]]"
+expect_fail "an explicitly requested combo that is taken refuses the whole change" CLI integrate keybinding --yes --dispatch-keys "SUPER + ALT + SHIFT + K"
+expect "...and changed nothing" bash -c "[[ \$(sha256sum '$HOME/.config/hypr/bindings.lua' | cut -d' ' -f1) == $K0 ]]"
+expect "'none' leaves an action unbound" bash -c "'$P/bin/omarchy-grok-build' integrate keybinding --yes --dispatch-keys none --resume-keys none >/dev/null 2>&1 && [[ \$(grep -c '\"Grok Build' '$HOME/.config/hypr/bindings.lua') == 1 ]]"
+CLI unintegrate keybinding >/dev/null 2>&1
+
+# a 0.1 block (single o.bind, user-chosen combo) is upgraded in place, combo kept
+new_home upgrade
+B0=$(sha256sum "$HOME/.config/hypr/bindings.lua" | cut -d' ' -f1)
+{
+  printf '\n-- >>> omarchy-grok-build >>>  (managed; remove with: omarchy-grok-build unintegrate)\ndo\n'
+  printf '  local launcher = "%s"\n  o.bind("SUPER + CTRL + ALT + G", "Grok Build", "'"'"'" .. launcher .. "'"'"' open")\nend\n' "$P/bin/omarchy-grok-build"
+  printf -- '-- <<< omarchy-grok-build <<<\n'
+} >>"$HOME/.config/hypr/bindings.lua"
+expect "0.1 block: its combo is read back" bash -c "[[ \$(python3 '$P/lib/integrate.py' status | jq -r .bindings.open) == 'SUPER + CTRL + ALT + G' ]]"
+CLI integrate keybinding --yes >/dev/null 2>&1
+expect "upgrade keeps the 0.1 combo and adds dispatch + resume, one block" bash -c "
+  [[ \$(grep -c '>>> omarchy-grok-build >>>' '$HOME/.config/hypr/bindings.lua') == 1 ]] &&
+  grep -q '\"SUPER + CTRL + ALT + G\", \"Grok Build\", \"open\"' '$HOME/.config/hypr/bindings.lua' &&
+  grep -q '\"dispatch\" }' '$HOME/.config/hypr/bindings.lua' && grep -q '\"resume\" }' '$HOME/.config/hypr/bindings.lua'"
+CLI unintegrate keybinding >/dev/null 2>&1
+expect "unintegrate after the upgrade restores the pre-0.1 file" bash -c "[[ \$(sha256sum '$HOME/.config/hypr/bindings.lua' | cut -d' ' -f1) == $B0 ]]"
+
+# --------------------------------------------------------------------------
+section "Grok hook (opt-in waiting count)"
+new_home hooks
+mkdir -p "$HOME/.grok"
+expect "integrate hooks writes its own file" CLI integrate hooks --yes
+HF="$HOME/.grok/hooks/omarchy-grok-build.json"
+expect "hook file is valid JSON with the documented events" bash -c "jq -e '.hooks | has(\"Notification\") and has(\"UserPromptSubmit\") and has(\"PostToolUse\") and has(\"StopCancelled\") and has(\"SessionEnd\")' '$HF' >/dev/null && [[ \$(jq -r '.hooks.Notification[0].matcher' '$HF') == 'permission_prompt|elicitation_dialog|idle_prompt' ]]"
+expect "hook has no Stop gate (never on Grok's critical path)" bash -c "jq -e '.hooks | has(\"Stop\") | not' '$HF' >/dev/null"
+HOOKCMD=$(jq -r '.hooks.Notification[0].hooks[0].command' "$HF")
+exec -a grok-fake-tui sleep 300 &
+TUIPID=$!
+printf '[{"session_id":"s-live","pid":%d,"cwd":"/tmp","opened_at":"2026-12-01T00:00:00Z"},{"session_id":"s-dead","pid":999999,"cwd":"/tmp","opened_at":"2026-12-01T00:00:00Z"},{"session_id":"s-live","pid":%d,"cwd":"/tmp","opened_at":"2026-12-01T00:00:00Z"}]' "$TUIPID" "$TUIPID" >"$HOME/.grok/active_sessions.json"
+expect "running: live TUI session counted once, dead PID ignored" bash -c "[[ \$(python3 '$P/lib/agents.py' status --json | jq -r '.running') == 1 ]]"
+echo '{"hookEventName":"notification","notificationType":"permission_prompt","sessionId":"s-live"}' | sh -c "$HOOKCMD"
+expect "permission prompt -> 1 waiting" bash -c "[[ \$(python3 '$P/lib/agents.py' status --json | jq -r '[.waiting, .waitingTracked] | join(\",\")') == 1,true ]]"
+echo '{"hook_event_name":"PostToolUse","sessionId":"s-live"}' | sh -c "$HOOKCMD"
+expect "tool ran (approved) -> 0 waiting (Claude-style event name)" bash -c "[[ \$(python3 '$P/lib/agents.py' status --json | jq -r .waiting) == 0 ]]"
+echo '{"hookEventName":"notification","notificationType":"elicitation_dialog","sessionId":"s-live"}' | sh -c "$HOOKCMD"
+echo '{"hookEventName":"stop_cancelled","sessionId":"s-live","subagentType":"explore"}' | sh -c "$HOOKCMD"
+expect "a question waits; a subagent's event does not clear the session" bash -c "[[ \$(python3 '$P/lib/agents.py' status --json | jq -r .waiting) == 1 ]]"
+echo '{"hookEventName":"notification","notificationType":"idle_prompt","sessionId":"s-live"}' | sh -c "$HOOKCMD"
+expect "idle_prompt clears it" bash -c "[[ \$(python3 '$P/lib/agents.py' status --json | jq -r .waiting) == 0 ]]"
+echo '{"hookEventName":"notification","notificationType":"permission_prompt","sessionId":"../../etc/x"}' | sh -c "$HOOKCMD"
+expect "a hostile session id writes nothing" bash -c "[[ -z \$(ls -A '$HOME/.local/state/omarchy-grok-build/attention/') ]]"
+expect "garbage on stdin: exit 0, no output" bash -c "[[ -z \$(echo 'not json' | sh -c \"\$1\") ]]" _ "$HOOKCMD"
+echo '{"hookEventName":"notification","notificationType":"permission_prompt","sessionId":"s-gone"}' | sh -c "$HOOKCMD"
+touch -d '10 minutes ago' "$HOME/.local/state/omarchy-grok-build/attention/s-gone.json"
+expect "a waiting marker of a session that closed is not counted and is cleaned up" bash -c "[[ \$(python3 '$P/lib/agents.py' status --json | jq -r .waiting) == 0 && ! -e '$HOME/.local/state/omarchy-grok-build/attention/s-gone.json' ]]"
+chmod 500 "$HOME/.local/state/omarchy-grok-build/attention"
+echo '{"hookEventName":"notification","notificationType":"permission_prompt","sessionId":"s-live"}' | sh -c "$HOOKCMD"
+expect "state folder not writable (sandboxed session): falls back to a private temp folder" bash -c "[[ \$(python3 '$P/lib/agents.py' status --json | jq -r .waiting) == 1 ]] && [[ \$(stat -c %a \"\${TMPDIR:-/tmp}/omarchy-grok-build-\$(id -u)/attention\") == 700 ]]"
+chmod 700 "$HOME/.local/state/omarchy-grok-build/attention"
+echo '{"hookEventName":"session_end","sessionId":"s-live"}' | sh -c "$HOOKCMD"
+expect "session end clears it everywhere" bash -c "[[ \$(python3 '$P/lib/agents.py' status --json | jq -r .waiting) == 0 ]]"
+exec -a sleeper sleep 300 &
+OTHERPID=$!
+printf '[{"session_id":"s-reused","pid":%d,"cwd":"/tmp","opened_at":"2026-12-01T00:00:00Z"}]' "$OTHERPID" >"$HOME/.grok/active_sessions.json"
+expect "a recycled PID that is not grok is not counted" bash -c "[[ \$(python3 '$P/lib/agents.py' status --json | jq -r .running) == 0 ]]"
+kill "$TUIPID" "$OTHERPID" 2>/dev/null
+mv "$P" "$P.gone"
+expect "plugin folder gone: the hook command exits 0, silently" bash -c "[[ -z \$(echo '{}' | sh -c \"\$1\" 2>&1) ]]" _ "$HOOKCMD"
+mv "$P.gone" "$P"
+echo '{"hooks":{}}' >"$HOME/.grok/hooks/other.json"
+expect "unintegrate hooks removes only its own file" bash -c "'$P/bin/omarchy-grok-build' unintegrate hooks >/dev/null 2>&1 && [[ ! -e '$HF' && -e '$HOME/.grok/hooks/other.json' ]]"
+echo '{"hooks":{"Stop":[]}}' >"$HF"
+expect_fail "a foreign file under our name is never overwritten" CLI integrate hooks --yes
+expect "...nor deleted" bash -c "! '$P/bin/omarchy-grok-build' unintegrate hooks >/dev/null 2>&1; [[ -e '$HF' ]]"
+rm -f "$HF"
+
+# --------------------------------------------------------------------------
+section "today's tokens and sessions (Grok's local files)"
+new_home usage
+S="$HOME/.grok/sessions/%2Fhome%2Fx%2Fproj"
+mkdir -p "$S/a1" "$S/a2" "$S/old" "$S/sub" "$S/bad"
+NOW=$(date -u +%Y-%m-%dT%H:%M:%S+00:00)
+YDAY=$(date -u -d '2 days ago' +%Y-%m-%dT%H:%M:%S+00:00)
+cat >"$S/a1/usage.json" <<JSON
+{"sessionId":"a1","turns":[
+ {"turnNumber":1,"endedAt":"$NOW","inputTokens":1000,"cachedReadTokens":400,"outputTokens":100,"totalTokens":1100,
+  "modelUsage":{"grok-4.7":{"inputTokens":1000,"cachedReadTokens":400,"outputTokens":100,"cacheCreationTokens":50}}},
+ {"turnNumber":2,"endedAt":"$YDAY","inputTokens":99999,"outputTokens":1,"totalTokens":100000}]}
+JSON
+# a fork repeats its parent's turn verbatim, then adds its own
+cat >"$S/a2/usage.json" <<JSON
+{"sessionId":"a2","turns":[
+ {"turnNumber":1,"endedAt":"$NOW","inputTokens":1000,"cachedReadTokens":400,"outputTokens":100,"totalTokens":1100,
+  "modelUsage":{"grok-4.7":{"inputTokens":1000,"cachedReadTokens":400,"outputTokens":100,"cacheCreationTokens":50}}},
+ {"turnNumber":2,"endedAt":"$NOW","inputTokens":"lots","outputTokens":true,"totalTokens":-5}]}
+JSON
+echo '{"turns":[{"endedAt":"'"$YDAY"'","inputTokens":5}]}' >"$S/old/usage.json"; touch -d '2 days ago' "$S/old/usage.json"
+echo 'not json' >"$S/bad/usage.json"
+expect "tokens today: 1150 (cache writes counted, other days and fork copies not, junk ignored)" bash -c "[[ \$(python3 '$P/lib/agents.py' status --json | jq -r .tokensToday) == 1150 ]]"
+expect "second read hits the cache and agrees" bash -c "[[ \$(python3 '$P/lib/agents.py' status --json | jq -r .tokensToday) == 1150 && -s '$HOME/.local/state/omarchy-grok-build/tokens-cache.json' ]]"
+mkdir -p "$HOME/proj"
+printf '{"info":{"id":"a1","cwd":"%s"},"session_summary":"first prompt","generated_title":"Fix the login bug","created_at":"%s","updated_at":"%s","last_active_at":"%s","num_messages":3,"current_model_id":"g"}' "$HOME/proj" "$YDAY" "$YDAY" "$YDAY" >"$S/a1/summary.json"
+printf '{"info":{"id":"a2","cwd":"%s"},"session_summary":"newer one","created_at":"%s","updated_at":"%s","num_messages":3,"current_model_id":"g"}' "$HOME/proj" "$NOW" "$NOW" >"$S/a2/summary.json"
+printf '{"info":{"id":"sub","cwd":"%s"},"session_summary":"x","session_kind":"subagent","created_at":"%s","updated_at":"%s","num_messages":1,"current_model_id":"g"}' "$HOME/proj" "$NOW" "$NOW" >"$S/sub/summary.json"
+printf '{"info":{"id":"../../x","cwd":"%s"},"session_summary":"x","created_at":"%s","updated_at":"%s","num_messages":1,"current_model_id":"g"}' "$HOME/proj" "$NOW" "$NOW" >"$S/bad/summary.json"
+expect "sessions: newest first, titles, subagents and unsafe ids left out" bash -c "[[ \$(python3 '$P/lib/agents.py' sessions | jq -r '.sessionId + \"=\" + .title' | paste -sd,) == 'a2=newer one,a1=Fix the login bug' ]]"
+
+# --------------------------------------------------------------------------
+section "project-aware open (focused terminal's folder)"
+new_home open
+mkdir -p "$HOME/.grok/bin" "$HOME/Code/alpha" "$HOME/Code/beta"
+git -C "$HOME/Code/alpha" init -q; git -C "$HOME/Code/beta" init -q
+cp "$T/fake_grok_headless.py" "$HOME/.grok/bin/grok"
+(script -qfc "cd '$HOME/Code/beta' && exec bash --norc --noprofile -i" /dev/null </dev/zero >/dev/null 2>&1 &)
+sleep 1
+TERMPID=$(pgrep -n -f "script -qfc cd '$HOME/Code/beta'")
+export STUB_ACTIVE_PID=$TERMPID
+expect "focused-cwd reads the shell's folder in the focused terminal" bash -c "[[ \$(python3 '$P/lib/agents.py' focused-cwd) == '$HOME/Code/beta' ]]"
+: >"$STUB_LOG"; CLI open >/dev/null 2>&1
+expect "SUPER+SHIFT+K action: grok opens in that folder" grep -q "omarchy-launch-tui \[--app-id=org.omarchy.grok\] \[--title=Grok Build\] \[$HOME/.grok/bin/grok\] cwd=\[$HOME/Code/beta\]" "$STUB_LOG"
+export STUB_ACTIVE_PID=$$
+expect_fail "a window that is not a terminal's shell gives no folder" python3 "$P/lib/agents.py" focused-cwd
+: >"$STUB_LOG"; CLI open >/dev/null 2>&1
+expect "...and grok opens in \$HOME" grep -q "cwd=\[$HOME\]" "$STUB_LOG"
+mkdir -p "$HOME/.config/omarchy-grok-build"; echo 'open_fallback=picker' >"$HOME/.config/omarchy-grok-build/config"
+echo alpha >"$WORK/picks"; export STUB_PICKS="$WORK/picks"
+: >"$STUB_LOG"; CLI open >/dev/null 2>&1
+expect "open_fallback=picker: Omarchy's menu offers recent projects and grok opens in the pick" grep -q "cwd=\[$HOME/Code/alpha\]" "$STUB_LOG"
+: >"$STUB_LOG"; CLI open --dir "$HOME/Code/beta" -- --continue >/dev/null 2>&1
+expect "open --dir D -- args: folder and grok args passed through" grep -q "\[$HOME/.grok/bin/grok\] \[--continue\] cwd=\[$HOME/Code/beta\]" "$STUB_LOG"
+kill "$TERMPID" 2>/dev/null; unset STUB_ACTIVE_PID
+
+# --------------------------------------------------------------------------
+section "quick dispatch (headless grok in the background, fake grok)"
+new_home disp
+mkdir -p "$HOME/.grok/bin" "$HOME/Code/alpha" "$HOME/notgit"
+git -C "$HOME/Code/alpha" init -q
+cp "$T/fake_grok_headless.py" "$HOME/.grok/bin/grok"
+export FAKE_GROK_LOG="$WORK/grok-disp.log"; : >"$FAKE_GROK_LOG"
+wait_job() { # wait_job ID -> final status
+  local st
+  for _ in $(seq 1 100); do
+    st=$(python3 "$P/lib/jobs.py" show "$1" | jq -r .status)
+    [[ $st != running && $st != starting ]] && { echo "$st"; return 0; }
+    sleep 0.1
+  done
+  echo "$st"
+}
+last_job() { python3 "$P/lib/jobs.py" list --limit 1 | jq -r .id; }
+: >"$STUB_LOG"
+CLI dispatch --task "x" --dir "$HOME/Code/alpha" --mode read >/dev/null 2>&1
+expect "not signed in: no run, sign-in is offered instead" bash -c "[[ -z \$(python3 '$P/lib/jobs.py' list) ]] && grep -q 'Sign in to Grok first' '$STUB_LOG' && grep -q 'omarchy-launch-floating-terminal-with-presentation.*login' '$STUB_LOG'"
+echo '{}' >"$HOME/.grok/auth.json"
+: >"$STUB_LOG"
+expect "dispatch --task --dir --mode read starts a job" CLI dispatch --task "--version update explain the repo" --dir "$HOME/Code/alpha" --mode read
+J=$(last_job)
+ST=$(wait_job "$J")
+expect "job finishes: done" test "$ST" = "done"
+ARGV=$(tail -1 "$FAKE_GROK_LOG")
+expect "headless call: prompt via --prompt-file (a task starting with -- or a command word stays text)" bash -c "jq -e '.argv | index(\"--prompt-file\") and (index(\"-p\") | not)' <<<'$ARGV' >/dev/null && [[ \$(cat '$HOME/.local/state/omarchy-grok-build/jobs/$J/prompt.txt') == '--version update explain the repo' ]]"
+expect "read mode: --permission-mode default, no sandbox flag, no worktree" bash -c "jq -e '(.argv | join(\" \")) as \$a | (\$a | test(\"--permission-mode default\")) and (\$a | test(\"--sandbox|--worktree|--always-approve|--yolo\") | not)' <<<'$ARGV' >/dev/null"
+expect "headless call: --output-format json, --no-auto-update, our own session UUID, --cwd" bash -c "jq -e '(.argv | join(\" \")) | test(\"--output-format json\") and test(\"--no-auto-update\") and test(\"--session-id [0-9a-f-]{36}\") and test(\"--cwd $HOME/Code/alpha\")' <<<'$ARGV' >/dev/null"
+expect "job folder is private (0700), prompt/result 0600" bash -c "[[ \$(stat -c %a '$HOME/.local/state/omarchy-grok-build/jobs/$J') == 700 && \$(stat -c %a '$HOME/.local/state/omarchy-grok-build/jobs/$J/prompt.txt') == 600 && \$(stat -c %a '$HOME/.local/state/omarchy-grok-build/jobs/$J/result.md') == 600 ]]"
+expect "start toast, then a completion notification with Open session / Show result actions" bash -c "
+  grep -q 'omarchy-notification-send .*\[--transient\] \[Grok is working on alpha\]' '$STUB_LOG' &&
+  grep -q \"\[Grok finished: alpha\] \[All good: 3 files read.\] \[--action\] \[Open session\] \[$P/bin/omarchy-grok-build\] \[job-open\] \[--action\] \[Show result\] \[$P/bin/omarchy-grok-build\] \[job-result\] \[--with\] \[$J\]\" '$STUB_LOG'"
+expect "result.md has the answer and the resume command" bash -c "grep -q 'All good: 3 files read.' '$HOME/.local/state/omarchy-grok-build/jobs/$J/result.md' && grep -q 'grok --resume' '$HOME/.local/state/omarchy-grok-build/jobs/$J/result.md'"
+SID=$(python3 "$P/lib/jobs.py" show "$J" | jq -r .sessionId)
+: >"$STUB_LOG"; CLI job-open "$J" >/dev/null 2>&1
+expect "notification click (job-open) resumes that session in its folder" grep -q "omarchy-launch-tui .*\[$HOME/.grok/bin/grok\] \[--resume\] \[$SID\] cwd=\[$HOME/Code/alpha\]" "$STUB_LOG"
+: >"$STUB_LOG"; CLI job-result "$J" >/dev/null 2>&1
+expect "Show result opens result.md in a pager window" grep -q "omarchy-launch-tui \[--app-id=org.omarchy.grok-result\] \[--title=Grok result\] \[less\] \[-R\] \[$HOME/.local/state/omarchy-grok-build/jobs/$J/result.md\]" "$STUB_LOG"
+expect_fail "job ids are validated (no path tricks)" CLI job-result "../../../etc"
+
+CLI dispatch --task "make it better" --dir "$HOME/Code/alpha" --mode worktree >/dev/null 2>&1
+J=$(last_job); wait_job "$J" >/dev/null; ARGV=$(tail -1 "$FAKE_GROK_LOG")
+expect "worktree mode: acceptEdits + --worktree=omarchy-<id> + --sandbox workspace" bash -c "jq -e '(.argv | join(\" \")) | test(\"--permission-mode acceptEdits\") and test(\"--worktree=omarchy-[0-9a-f]{6}\") and test(\"--sandbox workspace\")' <<<'$ARGV' >/dev/null"
+: >"$STUB_LOG"; CLI job-open "$J" >/dev/null 2>&1
+expect "worktree job opens in the worktree Grok reported (result cwd)" grep -q "cwd=\[$HOME/.grok/worktrees/alpha/omarchy-" "$STUB_LOG"
+expect_fail "worktree mode outside a git repo is refused" CLI dispatch --task "x" --dir "$HOME/notgit" --mode worktree
+expect_fail "unknown mode is refused" CLI dispatch --task "x" --dir "$HOME/Code/alpha" --mode yolo
+mkdir -p "$HOME/.config/omarchy-grok-build"; printf 'dispatch_sandbox=off\ndispatch_model=grok-4.7\ndispatch_max_turns=12\n' >"$HOME/.config/omarchy-grok-build/config"
+CLI dispatch --task "edit it" --dir "$HOME/Code/alpha" --mode edit >/dev/null 2>&1
+J=$(last_job); wait_job "$J" >/dev/null; ARGV=$(tail -1 "$FAKE_GROK_LOG")
+expect "edit mode with config: acceptEdits, sandbox off, model and max turns passed" bash -c "jq -e '(.argv | join(\" \")) as \$a | (\$a | test(\"--permission-mode acceptEdits\")) and (\$a | test(\"--model grok-4.7\")) and (\$a | test(\"--max-turns 12\")) and (\$a | test(\"--sandbox|--worktree\") | not)' <<<'$ARGV' >/dev/null"
+printf 'dispatch_model=x;rm -rf ~\n' >"$HOME/.config/omarchy-grok-build/config"
+: >"$STUB_LOG"
+CLI dispatch --task "x" --dir "$HOME/Code/alpha" --mode read >/dev/null 2>&1
+J=$(last_job); ST=$(wait_job "$J")
+expect "a malformed config value stops the run before grok, with a notification" bash -c "[[ '$ST' == failed ]] && ! grep -q 'rm -rf' '$FAKE_GROK_LOG' && grep -q 'Grok task failed: alpha.*invalid dispatch_model' '$STUB_LOG'"
+rm -f "$HOME/.config/omarchy-grok-build/config"
+
+: >"$STUB_LOG"
+CLI dispatch --task "please FAIL" --dir "$HOME/Code/alpha" --mode read >/dev/null 2>&1
+J=$(last_job); ST=$(wait_job "$J")
+expect "a failing run: status failed, critical notification with Grok's error" bash -c "[[ '$ST' == failed ]] && grep -q '\[critical\] \[Grok task failed: alpha\] \[Couldn.t start session: simulated failure\]' '$STUB_LOG'"
+
+: >"$STUB_LOG"
+OMARCHY_GROK_BUILD_TIMEOUT_SECONDS=1 CLI dispatch --task "SLEEP 30" --dir "$HOME/Code/alpha" --mode read >/dev/null 2>&1
+J=$(last_job)
+sleep 0.5
+expect "while it runs, the bar counts it as a running, dispatched agent" bash -c "[[ \$(python3 '$P/lib/agents.py' status --json | jq -r '[.running,.dispatched]|join(\",\")') == 1,1 ]]"
+: >"$STUB_LOG"; CLI job-open "$J" >/dev/null 2>&1
+expect "opening a job that still runs shows its progress instead of a second grok" bash -c "grep -q 'Grok is still working' '$STUB_LOG' && grep -q 'grok-result' '$STUB_LOG'"
+ST=$(wait_job "$J")
+expect "timeout: grok gets SIGINT (as Ctrl+C), status timeout, notification says so" bash -c "[[ '$ST' == timeout ]] && grep -q 'Grok timed out: alpha' '$STUB_LOG'"
+CLI dispatch --task "SLEEP 30" --dir "$HOME/Code/alpha" --mode read >/dev/null 2>&1
+J=$(last_job); sleep 0.5
+expect "jobs.py cancel stops a running job" python3 "$P/lib/jobs.py" cancel "$J"
+ST=$(wait_job "$J")
+expect "...which ends as failed (cancelled), not lost" test "$ST" = "failed"
+
+export STUB_NO_ACTIONS=1; : >"$STUB_LOG"
+CLI dispatch --task "older omarchy" --dir "$HOME/Code/alpha" --mode read >/dev/null 2>&1
+J=$(last_job); wait_job "$J" >/dev/null
+expect "older Omarchy without --action: falls back to a click that opens the session" grep -q "\[Grok finished: alpha\] .*\[--exec\] \[$P/bin/omarchy-grok-build\] \[job-open\] \[$J\]" "$STUB_LOG"
+unset STUB_NO_ACTIONS
+
+# the full desktop flow: Omarchy's input prompt, then project and mode pickers
+: >"$STUB_LOG"
+printf 'alpha\ngit worktree\n' >"$WORK/picks"; export STUB_PICKS="$WORK/picks" STUB_INPUT="add a README section"
+expect "desktop flow: prompt -> project picker -> permissions picker -> job" CLI dispatch
+J=$(last_job); wait_job "$J" >/dev/null
+expect "...with the picked project and mode" bash -c "[[ \$(python3 '$P/lib/jobs.py' show '$J' | jq -r '[.project,.mode,.task]|join(\",\")') == 'alpha,worktree,add a README section' ]]"
+expect "...and the permissions picker offers read-only first" bash -c "grep 'omarchy-menu-select \[Permissions\]' '$STUB_LOG' | grep -q 'Permissions\] \[.*Read-only'"
+: >"$STUB_LOG"; export STUB_INPUT=""
+CLI dispatch >/dev/null 2>&1
+expect "cancelling the prompt starts nothing" bash -c "! grep -q 'Grok is working' '$STUB_LOG'"
+unset STUB_INPUT STUB_PICKS
+expect "jobs lists them" bash -c "[[ \$('$P/bin/omarchy-grok-build' jobs --list | wc -l) -ge 8 ]]"
+
+# --------------------------------------------------------------------------
+section "one-click resume"
+: >"$STUB_LOG"
+SID=$(python3 "$P/lib/agents.py" sessions --limit 50 | jq -r 'select(.cwd == "'"$HOME/Code/alpha"'") | .sessionId' | head -1)
+expect "resume ID reopens that session in its project folder" bash -c "'$P/bin/omarchy-grok-build' resume '$SID' >/dev/null 2>&1; grep -q \"\[--resume\] \[$SID\] cwd=\[$HOME/Code/alpha\]\" '$STUB_LOG'"
+printf 'Fake: add a README\n' >"$WORK/picks"; export STUB_PICKS="$WORK/picks"
+: >"$STUB_LOG"; CLI resume >/dev/null 2>&1
+expect "resume picker (Omarchy menu): titles with project and age; the pick is resumed" bash -c "grep -q 'omarchy-menu-select \[Resume a Grok session\]' '$STUB_LOG' && grep -q 'alpha · ' '$STUB_LOG' && grep -q '\[--resume\] \[' '$STUB_LOG'"
+unset STUB_PICKS
+expect_fail "unknown session id: refused" CLI resume 0000-nope
+expect_fail "a session id with path or shell characters is refused" CLI resume '../x;ls'
+
 section "uninstall"
 new_home un
 net_env
 start_server good
 CLI install >/dev/null 2>&1
 CLI integrate all --yes >/dev/null 2>&1
+CLI integrate hooks --yes >/dev/null 2>&1
 mkdir -p "$HOME/.grok"; echo '{"secret":"x"}' >"$HOME/.grok/auth.json"; echo "keep" >"$HOME/.grok/config-keep"
 expect "uninstall --remove-grok --yes" CLI uninstall --remove-grok --yes
+expect "Grok hook file removed" bash -c "[[ ! -e '$HOME/.grok/hooks/omarchy-grok-build.json' ]]"
 expect "menu and keybinding reverted" bash -c "! grep -q omarchy-grok-build '$HOME/.config/hypr/bindings.lua' && ! grep -q omarchy-grok-build '$HOME/.config/omarchy/extensions/omarchy-menu.jsonc'"
 expect "managed binary and ~/.local/bin link removed" bash -c "[[ ! -e '$HOME/.grok/bin/grok' && ! -e '$HOME/.local/bin/grok' && ! -e '$HOME/.grok/downloads/grok-linux-x86_64' ]]"
 expect "sign-in and settings in ~/.grok were NOT touched" bash -c "[[ -f '$HOME/.grok/auth.json' && -f '$HOME/.grok/config-keep' ]]"

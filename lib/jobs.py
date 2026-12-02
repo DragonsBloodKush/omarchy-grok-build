@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Quick dispatch: run Grok Build headless on a project in the background.
+
+  jobs.py start --dir DIR --mode MODE --task-file FILE --grok GROK --launcher LAUNCHER
+  jobs.py run JOB_DIR          (the detached runner; started by `start`)
+  jobs.py list [--limit N]     recent jobs, newest first (JSON lines)
+  jobs.py show JOB_ID          one job as JSON
+  jobs.py cancel JOB_ID        stop a running job (SIGINT, as Ctrl+C would)
+
+Each job lives in ~/.local/state/omarchy-grok-build/jobs/<id>/ (mode 0700):
+job.json, prompt.txt, result.json (Grok's --output-format json), result.md,
+stderr.log. Nothing is sent anywhere except by Grok itself.
+
+Permission modes (Grok's own, verified in its source and bundled docs: in a
+headless run "a tool call that needs approval is refused unless you pass
+--always-approve"):
+
+  read      --permission-mode default     read-only tools and Grok's built-in
+                                          read-only shell commands; edits and other
+                                          commands are refused.            (default)
+  worktree  --permission-mode acceptEdits --worktree=<name> --sandbox workspace
+                                          edits allowed, but only in a fresh git
+                                          worktree under ~/.grok/worktrees; other
+                                          commands are refused.
+  edit      --permission-mode acceptEdits --sandbox workspace
+                                          edits allowed in the project itself;
+                                          other commands are refused.
+
+--always-approve / bypassPermissions is never used.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agents  # noqa: E402
+
+MODES = {
+    "read": {"label": "Read-only", "permission": "default", "sandbox": None, "worktree": False},
+    "worktree": {"label": "Edit in a new worktree", "permission": "acceptEdits", "sandbox": "workspace", "worktree": True},
+    "edit": {"label": "Edit in place", "permission": "acceptEdits", "sandbox": "workspace", "worktree": False},
+}
+GLYPH = "\U000f06a9"  # nf-md-robot, as on the bar
+JOB_ID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
+MAX_TASK = 32 * 1024
+
+
+def _write_json(path: Path, data: dict) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        json.dump(data, fh, indent=2)
+    os.replace(tmp, path)
+
+
+def job_dir(job_id: str) -> Path:
+    if not JOB_ID.match(job_id or ""):
+        raise SystemExit(f"invalid job id: {job_id!r}")
+    return agents.JOBS / job_id
+
+
+def load(job_id: str) -> dict:
+    data = agents.read_json(job_dir(job_id) / "job.json")
+    if not isinstance(data, dict):
+        raise SystemExit(f"no such job: {job_id}")
+    return data
+
+
+# --------------------------------------------------------------------------
+def build_command(job: dict, cfg: dict) -> list[str]:
+    mode = MODES[job["mode"]]
+    cmd = [job["grok"], "--no-auto-update",
+           "--prompt-file", str(job_dir(job["id"]) / "prompt.txt"),
+           "--output-format", "json",
+           "--cwd", job["dir"],
+           "--session-id", job["sessionId"],
+           "--permission-mode", mode["permission"]]
+    sandbox = cfg.get("dispatch_sandbox", "auto").strip() or "auto"
+    if sandbox == "auto":
+        sandbox = mode["sandbox"]
+    elif sandbox in ("off", "none", "no"):
+        sandbox = None
+    if sandbox:
+        if not re.match(r"^[A-Za-z0-9_-]{1,64}$", sandbox):
+            raise SystemExit(f"invalid dispatch_sandbox: {sandbox!r}")
+        cmd += ["--sandbox", sandbox]
+    if mode["worktree"]:
+        cmd.append(f"--worktree={job['worktree']}")
+    model = cfg.get("dispatch_model", "").strip()
+    if model:
+        if not re.match(r"^[A-Za-z0-9._:/-]{1,100}$", model):
+            raise SystemExit(f"invalid dispatch_model: {model!r}")
+        cmd += ["--model", model]
+    turns = cfg.get("dispatch_max_turns", "").strip()
+    if turns.isdigit() and int(turns) > 0:
+        cmd += ["--max-turns", turns]
+    return cmd
+
+
+def start(args) -> int:
+    d = os.path.realpath(args.dir)
+    if not os.path.isdir(d):
+        raise SystemExit(f"not a folder: {args.dir}")
+    if args.mode not in MODES:
+        raise SystemExit(f"unknown mode {args.mode!r} (read, worktree, edit)")
+    task = Path(args.task_file).read_text() if args.task_file != "-" else sys.stdin.read()
+    task = task.strip()
+    if not task:
+        raise SystemExit("empty task")
+    if len(task) > MAX_TASK:
+        raise SystemExit("task is too long")
+    if args.mode == "worktree" and not agents.git_root(d):
+        raise SystemExit(f"{d} is not in a git repository; pick 'read' or 'edit'")
+    grok = os.path.realpath(args.grok)
+    if not os.access(grok, os.X_OK):
+        raise SystemExit(f"grok not executable: {args.grok}")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    job_id = f"{stamp}-{secrets.token_hex(3)}"
+    jd = agents.JOBS / job_id
+    agents.STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    agents.JOBS.mkdir(exist_ok=True, mode=0o700)
+    jd.mkdir(mode=0o700)
+    fd = os.open(jd / "prompt.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(task + "\n")
+    job = {
+        "id": job_id,
+        "sessionId": str(uuid.uuid4()),
+        "dir": d,
+        "project": Path(agents.git_root(d) or d).name or d,
+        "mode": args.mode,
+        "task": task[:300],
+        "grok": grok,
+        "launcher": os.path.realpath(args.launcher),
+        "worktree": f"omarchy-{job_id[-6:]}" if args.mode == "worktree" else None,
+        "status": "starting",
+        "startedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "createdNs": time.time_ns(),  # orders jobs started within the same second
+    }
+    _write_json(jd / "job.json", job)
+    log = os.open(jd / "runner.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "run", str(jd)],
+                            stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                            start_new_session=True, close_fds=True, cwd=d)
+    os.close(log)
+    # The runner records its own PID and status; writing job.json here too would race it.
+    print(json.dumps({"id": job_id, "sessionId": job["sessionId"], "project": job["project"], "mode": args.mode}))
+    return 0
+
+
+# --------------------------------------------------------------------------
+def notify(job: dict, headline: str, body: str, urgency: str) -> None:
+    body = " ".join(body.split())
+    if len(body) > 240:
+        body = body[:237] + "..."
+    launcher = job["launcher"]
+    base = ["--app-name", "Grok Build", "-g", GLYPH, "-u", urgency, headline, body]
+    attempts = []
+    if shutil.which("omarchy-notification-send"):
+        attempts.append(["omarchy-notification-send", *base,
+                         "--action", "Open session", launcher, "job-open",
+                         "--action", "Show result", launcher, "job-result",
+                         "--with", job["id"]])
+        attempts.append(["omarchy-notification-send", *base, "--exec", launcher, "job-open", job["id"]])
+        attempts.append(["omarchy-notification-send", headline, body])
+    if shutil.which("notify-send"):
+        attempts.append(["notify-send", "-a", "Grok Build", "-u", urgency, "--", headline, body])
+    for cmd in attempts:
+        try:
+            if subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=15).returncode == 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            continue
+
+
+def _tail(path: Path, lines: int = 6) -> str:
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return ""
+    keep = [ln for ln in text.strip().splitlines() if ln.strip()][-lines:]
+    return "\n".join(keep)
+
+
+def _give_up(jd: Path, job: dict, why: str) -> int:
+    job.update({"status": "failed", "error": why, "exitCode": None,
+                "finishedAt": datetime.now().astimezone().isoformat(timespec="seconds")})
+    _write_json(jd / "job.json", job)
+    fd = os.open(jd / "result.md", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(f"# Grok task did not run\n\n{why}\n\nFix it in ~/.config/omarchy-grok-build/config and dispatch again.\n")
+    notify(job, f"Grok task failed: {job.get('project', '')}", why, "critical")
+    return 1
+
+
+def run(jd: Path) -> int:
+    job = agents.read_json(jd / "job.json")
+    if not isinstance(job, dict):
+        return 1
+    cfg = agents.config()
+    try:
+        minutes = max(1, min(24 * 60, int(cfg.get("dispatch_timeout_minutes", "60"))))
+    except ValueError:
+        minutes = 60
+    seconds = minutes * 60
+    override = os.environ.get("OMARCHY_GROK_BUILD_TIMEOUT_SECONDS", "")
+    if override.isdigit() and int(override) > 0:  # for the test-suite
+        seconds = int(override)
+    try:
+        cmd = build_command(job, cfg)
+    except SystemExit as exc:  # a bad config value: say so instead of hanging in "starting"
+        return _give_up(jd, job, str(exc))
+    job["command"] = cmd
+    job["runnerPid"] = os.getpid()
+    job["status"] = "running"
+    _write_json(jd / "job.json", job)
+    env = dict(os.environ)
+    env.pop("NO_COLOR", None)
+    started = time.time()
+    timed_out = False
+    with open(jd / "result.json", "wb") as out, open(jd / "stderr.log", "wb") as err:
+        os.chmod(jd / "result.json", 0o600)
+        os.chmod(jd / "stderr.log", 0o600)
+        try:
+            proc = subprocess.Popen(cmd, cwd=job["dir"], stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env)
+        except OSError as exc:
+            return _give_up(jd, job, f"could not start grok: {exc.strerror or exc}")
+        job["grokPid"] = proc.pid
+        _write_json(jd / "job.json", job)
+        try:
+            rc = proc.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.send_signal(signal.SIGINT)  # Grok writes its result and exits on SIGINT
+            try:
+                rc = proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                rc = proc.wait()
+    result = agents.read_json(jd / "result.json")
+    result = result if isinstance(result, dict) else {}
+    text = str(result.get("text") or result.get("result") or "").strip()
+    is_error = rc != 0 or result.get("is_error") is True or result.get("type") == "error"
+    usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+    job.update({
+        "status": "timeout" if timed_out else ("failed" if is_error else "done"),
+        "exitCode": rc,
+        "finishedAt": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "durationSeconds": int(time.time() - started),
+        "stopReason": result.get("stopReason"),
+        "resultCwd": result.get("cwd") if isinstance(result.get("cwd"), str) else None,
+        "tokens": agents.count(usage.get("total_tokens")),
+    })
+    if isinstance(result.get("sessionId"), str) and agents.SAFE_ID.match(result["sessionId"]):
+        job["sessionId"] = result["sessionId"]
+    error = str(result.get("message") or result.get("error") or "") or _tail(jd / "stderr.log")
+    md = [f"# Grok Build: {job['project']}", "",
+          f"- Task: {job['task']}",
+          f"- Folder: {job.get('resultCwd') or job['dir']}",
+          f"- Mode: {MODES[job['mode']]['label']}",
+          f"- Session: {job['sessionId']}  (resume: grok --resume {job['sessionId']})",
+          f"- Status: {job['status']} (exit {rc}, {job['durationSeconds']}s)", ""]
+    md += [text] if text else ["(no answer)", "", "```", error, "```"]
+    fd = os.open(jd / "result.md", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write("\n".join(md) + "\n")
+    _write_json(jd / "job.json", job)
+    if job["status"] == "done":
+        notify(job, f"Grok finished: {job['project']}", text or "Done.", "normal")
+    elif job["status"] == "timeout":
+        notify(job, f"Grok timed out: {job['project']}", f"Stopped after {seconds // 60 or 1} min. {text}", "normal")
+    else:
+        notify(job, f"Grok task failed: {job['project']}", error or f"exit code {rc}", "critical")
+    return 0
+
+
+# --------------------------------------------------------------------------
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="jobs")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("start")
+    s.add_argument("--dir", required=True)
+    s.add_argument("--mode", default="read")
+    s.add_argument("--task-file", required=True)
+    s.add_argument("--grok", required=True)
+    s.add_argument("--launcher", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("job_dir")
+    ls = sub.add_parser("list")
+    ls.add_argument("--limit", type=int, default=20)
+    sh = sub.add_parser("show")
+    sh.add_argument("job_id")
+    c = sub.add_parser("cancel")
+    c.add_argument("job_id")
+    args = ap.parse_args(argv)
+    if args.cmd == "start":
+        return start(args)
+    if args.cmd == "run":
+        jd = Path(args.job_dir).resolve()
+        if jd.parent != agents.JOBS.resolve():
+            raise SystemExit("not a job folder")
+        return run(jd)
+    if args.cmd == "list":
+        for job in agents.jobs()[: args.limit]:
+            print(json.dumps(job))
+        return 0
+    if args.cmd == "show":
+        job = load(args.job_id)
+        job["status"] = next((j["status"] for j in agents.jobs() if j.get("id") == args.job_id), job.get("status"))
+        print(json.dumps(job))
+        return 0
+    if args.cmd == "cancel":
+        job = load(args.job_id)
+        pid = job.get("grokPid")
+        if job.get("status") == "running" and agents.pid_alive(pid) and agents.pid_is(pid, "grok"):
+            os.kill(pid, signal.SIGINT)
+            print("cancelling")
+            return 0
+        print("not running")
+        return 1
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
