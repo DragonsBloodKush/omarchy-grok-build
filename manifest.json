@@ -6,7 +6,7 @@
   "author": "Brent Norris",
   "license": "MIT",
   "homepage": "https://x.ai/build",
-  "description": "Install, update and launch Grok Build (xAI's terminal coding agent) from the Omarchy bar, menu and keybindings: open its agents view in the focused terminal's folder, dispatch a new task from that same view (optional background form with Auto mode), resume recent sessions, and see running agents and today's tokens. Checksum-verified install, no root.",
+  "description": "Unofficial helper that installs Grok Build (xAI's terminal coding agent) and adds an Omarchy bar item, menu entries and keybindings to open it.",
   "kinds": [
     "bar-widget"
   ],

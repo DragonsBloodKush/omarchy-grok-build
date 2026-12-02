@@ -1,18 +1,20 @@
 # Grok Build for Omarchy
 
-Install, update and launch [Grok Build](https://x.ai/build) — xAI's terminal coding agent, the `grok` command — from your Omarchy bar, the Omarchy menu and a keyboard shortcut.
+Install, update and launch [Grok Build](https://x.ai/build) (xAI's terminal coding agent, the `grok` command) from your Omarchy bar, the Omarchy menu and a keyboard shortcut.
+
+This is an unofficial community plugin. It is not made or endorsed by xAI. Grok Build and Grok are xAI's.
 
 <img src="preview.png" alt="Grok Build on Omarchy: bar status tooltip and an agent session" width="960">
 
 - **Dispatch in Grok's own UI**: <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> (or middle-click) opens the same agents view with the dispatch box already focused, in the folder of the terminal you are looking at. The optional background form (`dispatch_ui=form`) is still there if you want a headless run.
 - **Agents view by default**: <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> opens Grok Build's own agents dashboard (`grok dashboard`: all your sessions, what each is doing, a dispatch box) in that same folder. Prefer the plain chat? `open_view=chat`.
-- **One-click resume**: <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> lists your recent Grok sessions and reopens the one you pick in its project folder.
-- **Live bar status** (optional, a normal Omarchy bar widget): how many Grok agents are running, how many wait for you, and today's tokens — read from Grok's own files every few seconds, no network. Dim while Grok Build is not installed, accent-coloured while an update is available or an agent waits for you. Click to open, middle-click to dispatch, right-click for the manager.
+- **Resume**: <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> lists your recent Grok sessions and reopens the one you pick in its project folder.
+- **Bar status** (optional, a normal Omarchy bar widget): how many Grok agents are running, how many wait for you, and today's tokens — read from Grok's own files every few seconds, no network. Dim while Grok Build is not installed, accent-coloured while an update is available or an agent waits for you. Click to open, middle-click to dispatch, right-click for the manager.
 - **Omarchy menu** entries *Trigger → Grok Build*, *Grok Build: Dispatch*, *Grok Build: Resume* and *Update → Grok Build* (added only when you ask).
 - **Keybindings** (added only when you ask; a combination that is already taken is never replaced).
-- **One-step install and update** of Grok Build that needs no root, edits none of your shell files and checks what it downloads (see [Security](#security)).
+- **Install and update** of Grok Build that needs no root, edits none of your shell files and checks what it downloads (see [Security](#security)).
 
-Works with Omarchy 4 (the Quickshell-based shell; plugin manifest `schemaVersion: 1`), on x86_64 and aarch64 Linux. Written for a ThinkPad X1 Carbon on Arch, but nothing is machine-specific.
+Works with Omarchy 4 (the Quickshell-based shell; plugin manifest `schemaVersion: 1`), on x86_64 and aarch64 Linux.
 
 ## Install
 
