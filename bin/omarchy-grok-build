@@ -80,11 +80,18 @@ interactive() { [[ -t 0 && -t 1 ]]; }
 
 # Text input: gum in a terminal, Omarchy's own menu prompt on the desktop.
 # Returns 2 when neither is available, so the caller can reopen itself in a terminal.
-ui_input() { # ui_input "prompt" ["placeholder"]
+# Omarchy's input widget (Menu.qml openDmenu) accepts only `prompt` and
+# `width`. The prompt is drawn as the placeholder with an ellipsis; there is
+# no header, hint, or separate placeholder field. gum, used in a terminal,
+# does have --header, --placeholder and room for a hint line.
+ui_input() { # ui_input "header" "placeholder" ["hint"]
+  local header=$1 placeholder=${2:-} hint=${3:-} gum_header
   if interactive && have gum; then
-    gum input --width 0 --char-limit 4000 --prompt "> " --header "$1" --placeholder "${2:-}"
+    gum_header=$header
+    [[ -n $hint ]] && gum_header="$header"$'\n'"$hint"
+    gum input --width 0 --char-limit 4000 --prompt "> " --header "$gum_header" --placeholder "$placeholder"
   elif ! interactive && have omarchy-menu-input && have omarchy-shell; then
-    omarchy-menu-input "$1" --width 640
+    omarchy-menu-input "${placeholder:-$header}" --width 800
   else
     return 2
   fi
@@ -107,7 +114,7 @@ ui_select() { # ui_select "prompt" rows...
     done
     return 1
   elif ! interactive && have omarchy-menu-select && have omarchy-shell; then
-    picked=$(omarchy-menu-select "$prompt" "${shown[@]}" -- --width 640) || return 1
+    picked=$(omarchy-menu-select "$prompt" "${shown[@]}" -- --width 800) || return 1
     for i in "${!rows[@]}"; do
       [[ $(cut -f2,3 <<<"${rows[i]}") == "$picked" || $(cut -f2 <<<"${rows[i]}") == "$picked" ]] && { cut -f4 <<<"${rows[i]}"; return 0; }
     done
@@ -307,7 +314,7 @@ cmd_open() {
     dir=$(python3 "$AGENTS" focused-cwd 2>/dev/null) || dir=""
   fi
   if [[ -z $dir ]] && [[ $where == pick || ($where == auto && $(cfg open_fallback home) == picker) ]]; then
-    dir=$(pick_project "Open Grok Build in") || dir=""
+    dir=$(pick_project "Grok Build: open in") || dir=""
     [[ -n $dir || $where == auto ]] || return 0
   fi
   if [[ -z $dir ]]; then
@@ -342,12 +349,59 @@ pick_project() { # pick_project "prompt" -> folder
   ui_select "$1" "${rows[@]}"
 }
 
+is_git_repo() { git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1; }
+
+mode_row() { # mode_row read|worktree|edit
+  case $1 in
+  read) printf '%s\n' $'\xef\x81\xae\tRead-only\tLooks and reports. Edits and commands are refused.\tread' ;;
+  worktree) printf '%s\n' $'\xee\x9c\xa5\tEdit in a new git worktree\tYour checkout stays as is. Other commands are refused.\tworktree' ;;
+  edit) printf '%s\n' $'\xef\x81\x84\tEdit files in place\tSandboxed to the project. Other commands are refused.\tedit' ;;
+  esac
+}
+
+# Prints a permission mode. rc 1 = cancelled, 2 = no UI available.
+# Worktree is the default and is listed first. If the folder is not a git
+# repo, worktree is omitted, a notification explains why, and the picker
+# offers in-place or read-only even when dispatch_ask_mode=no.
+pick_dispatch_mode() { # pick_dispatch_mode dir [preferred]
+  local dir=$1 preferred=${2:-} ask rows=() m header seen=" " git=0
+  is_git_repo "$dir" && git=1
+  [[ -n $preferred ]] || preferred=$(cfg dispatch_mode worktree)
+  case $preferred in read | worktree | edit) ;; *) preferred="worktree" ;; esac
+  ask=$(cfg dispatch_ask_mode yes)
+
+  if ((git == 0)) && [[ $preferred == worktree ]]; then
+    notify "That folder isn't a git repository" \
+      "${dir/#$HOME/\~} — a new worktree isn't available. Choose to edit in place, or stay read-only."
+    preferred="read"
+    ask=yes
+  fi
+
+  if [[ $ask == no ]]; then
+    printf '%s\n' "$preferred"
+    return 0
+  fi
+
+  for m in "$preferred" worktree read edit; do
+    [[ $seen == *" $m "* ]] && continue
+    ((git == 0)) && [[ $m == worktree ]] && continue
+    seen+="$m "
+    rows+=("$(mode_row "$m")")
+  done
+  if ((git)); then
+    header="Grok Build: what may this task change?"
+  else
+    header="Grok Build: this folder isn't a git repo"
+  fi
+  ui_select "$header" "${rows[@]}"
+}
+
 # ---------------------------------------------------------------------------
 # quick dispatch
 # ---------------------------------------------------------------------------
 cmd_dispatch() {
   need_tools
-  local task="" dir="" mode="" ask_mode taskfile out rc bin args=("$@")
+  local task="" dir="" mode="" taskfile out rc bin args=("$@")
   while (($#)); do
     case $1 in
     --task)
@@ -381,7 +435,10 @@ cmd_dispatch() {
   fi
 
   if [[ -z $task ]]; then
-    task=$(ui_input "Grok task" "e.g. Find why the tests in api/ fail and explain the fix")
+    task=$(ui_input \
+      "Grok Build: dispatch a background task" \
+      "Describe what Grok should do, e.g. fix the failing tests" \
+      "Enter to continue, Esc to cancel. Next you'll pick a project.")
     rc=$?
     ((rc == 2)) && in_terminal dispatch "${args[@]}"
     ((rc == 0)) || return 0
@@ -389,31 +446,18 @@ cmd_dispatch() {
   [[ -n ${task//[[:space:]]/} ]] || return 0
 
   if [[ -z $dir ]]; then
-    dir=$(pick_project "Run it in")
+    dir=$(pick_project "Grok Build: pick a project")
     rc=$?
     ((rc == 2)) && in_terminal dispatch --task "$task" "${args[@]}"
     ((rc == 0)) || return 0
   fi
   [[ -d $dir ]] || die "not a folder: $dir"
 
-  if [[ -z $mode ]]; then
-    mode=$(cfg dispatch_mode read)
-    ask_mode=$(cfg dispatch_ask_mode yes)
-    if [[ $ask_mode != no ]]; then
-      local rows=() m
-      for m in "$mode" read worktree edit; do
-        [[ " ${rows[*]} " == *$'\t'"$m "* ]] && continue
-        case $m in
-        read) rows+=($'\xef\x81\xae\tRead-only\tLooks and reports. Edits and commands are refused.\tread') ;;
-        worktree) rows+=($'\xee\x9c\xa5\tEdit in a new git worktree\tYour checkout stays as is. Other commands are refused.\tworktree') ;;
-        edit) rows+=($'\xef\x81\x84\tEdit files in place\tSandboxed to the project. Other commands are refused.\tedit') ;;
-        esac
-      done
-      mode=$(ui_select "Permissions" "${rows[@]}")
-      rc=$?
-      ((rc == 2)) && in_terminal dispatch --task "$task" --dir "$dir" "${args[@]}"
-      ((rc == 0)) || return 0
-    fi
+  if [[ -z $mode ]] || { [[ $mode == worktree ]] && ! is_git_repo "$dir"; }; then
+    mode=$(pick_dispatch_mode "$dir" "$mode")
+    rc=$?
+    ((rc == 2)) && in_terminal dispatch --task "$task" --dir "$dir"
+    ((rc == 0)) || return 0
   fi
   case $mode in read | worktree | edit) ;; *) die "unknown mode $mode (read, worktree, edit)" ;; esac
 
@@ -485,7 +529,7 @@ cmd_jobs() { # cmd_jobs [--list]
     printf '%s\n' "${rows[@]}" | cut -f2-4
     return 0
   fi
-  id=$(ui_select "Dispatched tasks" "${rows[@]}") || return 0
+  id=$(ui_select "Grok Build: dispatched tasks" "${rows[@]}") || return 0
   cmd_job_open "$id"
 }
 
@@ -504,7 +548,7 @@ cmd_resume() {
       notify "No Grok sessions yet" "Open Grok Build once and they will show up here."
       return 0
     fi
-    id=$(ui_select "Resume a Grok session" "${rows[@]}")
+    id=$(ui_select "Grok Build: resume a session" "${rows[@]}")
     rc=$?
     ((rc == 2)) && in_terminal resume
     ((rc == 0)) || return 0

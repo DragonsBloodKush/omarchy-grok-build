@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Dispatch defaults to **Edit in a new git worktree** (still never `--always-approve`). If the picked folder is not a git repository, a notification says so and the picker offers in-place editing or read-only, instead of failing silently.
+- The dispatch input is self-explanatory: Omarchy's input widget only supports a prompt (used as the placeholder) so that prompt is now *Describe what Grok should do, e.g. fix the failing tests*. The project and permissions pickers use clear *Grok Build: …* headers. In a terminal, gum shows a header, the example placeholder and a hint (*Enter to continue, Esc to cancel. Next you'll pick a project.*).
+
+
 ## 0.2.0
 
 - **Quick dispatch** (`SUPER + ALT + SHIFT + K`, middle-click, *Grok Build: Dispatch*): type a task, pick a recent project, and Grok Build runs it headless in the background (`--prompt-file`, `--output-format json`). Read-only by default; optional worktree or in-place editing with `acceptEdits` and Grok's workspace sandbox. Never `--always-approve`. Desktop notification on completion with *Open session* / *Show result*; time limit; `jobs` list.

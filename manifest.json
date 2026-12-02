@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "puna1.grok-build",
   "name": "Grok Build",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "puna1",
   "license": "MIT",
   "homepage": "https://x.ai/build",

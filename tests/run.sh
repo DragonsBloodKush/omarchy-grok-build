@@ -515,7 +515,18 @@ J=$(last_job); wait_job "$J" >/dev/null; ARGV=$(tail -1 "$FAKE_GROK_LOG")
 expect "worktree mode: acceptEdits + --worktree=omarchy-<id> + --sandbox workspace" bash -c "jq -e '(.argv | join(\" \")) | test(\"--permission-mode acceptEdits\") and test(\"--worktree=omarchy-[0-9a-f]{6}\") and test(\"--sandbox workspace\")' <<<'$ARGV' >/dev/null"
 : >"$STUB_LOG"; CLI job-open "$J" >/dev/null 2>&1
 expect "worktree job opens in the worktree Grok reported (result cwd)" grep -q "cwd=\[$HOME/.grok/worktrees/alpha/omarchy-" "$STUB_LOG"
-expect_fail "worktree mode outside a git repo is refused" CLI dispatch --task "x" --dir "$HOME/notgit" --mode worktree
+# jobs.py itself still refuses (the CLI offers a fallback before calling it)
+printf 'x\n' >"$WORK/task.txt"
+expect_fail "jobs.py still refuses to start a worktree outside a git repo" python3 "$P/lib/jobs.py" start --dir "$HOME/notgit" --mode worktree --task-file "$WORK/task.txt" --grok "$HOME/.grok/bin/grok" --launcher "$P/bin/omarchy-grok-build"
+: >"$STUB_LOG"
+printf 'Read-only\n' >"$WORK/picks"; export STUB_PICKS="$WORK/picks"
+expect "worktree on a non-git folder: a notification and a fallback picker, not a silent failure" bash -c "
+  '$P/bin/omarchy-grok-build' dispatch --task x --dir '$HOME/notgit' --mode worktree >/dev/null 2>&1
+  grep -q \"That folder isn't a git repository\" '$STUB_LOG' &&
+  grep -q 'omarchy-menu-select \[Grok Build: this folder isn.t a git repo\]' '$STUB_LOG' &&
+  ! grep 'omarchy-menu-select \[Grok Build: this folder' '$STUB_LOG' | grep -q 'git worktree'"
+J=$(last_job); wait_job "$J" >/dev/null
+expect "...and the pick (read-only) is what actually ran" bash -c "[[ \$(python3 '$P/lib/jobs.py' show '$J' | jq -r .mode) == read ]]"
 expect_fail "unknown mode is refused" CLI dispatch --task "x" --dir "$HOME/Code/alpha" --mode yolo
 mkdir -p "$HOME/.config/omarchy-grok-build"; printf 'dispatch_sandbox=off\ndispatch_model=grok-4.7\ndispatch_max_turns=12\n' >"$HOME/.config/omarchy-grok-build/config"
 CLI dispatch --task "edit it" --dir "$HOME/Code/alpha" --mode edit >/dev/null 2>&1
@@ -554,13 +565,30 @@ J=$(last_job); wait_job "$J" >/dev/null
 expect "older Omarchy without --action: falls back to a click that opens the session" grep -q "\[Grok finished: alpha\] .*\[--exec\] \[$P/bin/omarchy-grok-build\] \[job-open\] \[$J\]" "$STUB_LOG"
 unset STUB_NO_ACTIONS
 
+
+# default is worktree; dispatch_ask_mode=no skips the picker on a git repo
+mkdir -p "$HOME/.config/omarchy-grok-build"; echo 'dispatch_ask_mode=no' >"$HOME/.config/omarchy-grok-build/config"
+: >"$STUB_LOG"
+CLI dispatch --task "default worktree" --dir "$HOME/Code/alpha" >/dev/null 2>&1
+J=$(last_job); wait_job "$J" >/dev/null
+expect "dispatch_ask_mode=no on a git repo: worktree, no permissions picker" bash -c "[[ \$(python3 '$P/lib/jobs.py' show '$J' | jq -r .mode) == worktree ]] && ! grep -q 'what may this task change' '$STUB_LOG'"
+: >"$STUB_LOG"
+printf 'Edit files in place\n' >"$WORK/picks"; export STUB_PICKS="$WORK/picks"
+CLI dispatch --task "no-git default" --dir "$HOME/notgit" >/dev/null 2>&1
+J=$(last_job); wait_job "$J" >/dev/null
+expect "dispatch_ask_mode=no on a non-git folder: still notifies and offers in-place or read-only" bash -c "grep -q \"That folder isn't a git repository\" '$STUB_LOG' && [[ \$(python3 '$P/lib/jobs.py' show '$J' | jq -r .mode) == edit ]]"
+rm -f "$HOME/.config/omarchy-grok-build/config"
+unset STUB_PICKS
+
 # the full desktop flow: Omarchy's input prompt, then project and mode pickers
 : >"$STUB_LOG"
 printf 'alpha\ngit worktree\n' >"$WORK/picks"; export STUB_PICKS="$WORK/picks" STUB_INPUT="add a README section"
 expect "desktop flow: prompt -> project picker -> permissions picker -> job" CLI dispatch
 J=$(last_job); wait_job "$J" >/dev/null
 expect "...with the picked project and mode" bash -c "[[ \$(python3 '$P/lib/jobs.py' show '$J' | jq -r '[.project,.mode,.task]|join(\",\")') == 'alpha,worktree,add a README section' ]]"
-expect "...and the permissions picker offers read-only first" bash -c "grep 'omarchy-menu-select \[Permissions\]' '$STUB_LOG' | grep -q 'Permissions\] \[.*Read-only'"
+expect "the input prompt is the instruction plus an example, not a bare 'Grok task…'" bash -c "grep -q 'omarchy-menu-input \[Describe what Grok should do, e.g. fix the failing tests\]' '$STUB_LOG'"
+expect "the project picker uses a clear Grok Build header" bash -c "grep -q 'omarchy-menu-select \[Grok Build: pick a project\]' '$STUB_LOG'"
+expect "...and the permissions picker lists worktree first, under a clear header" bash -c "grep 'omarchy-menu-select \[Grok Build: what may this task change?\]' '$STUB_LOG' | grep -q 'what may this task change?\] \[.*Edit in a new git worktree.*Read-only'"
 : >"$STUB_LOG"; export STUB_INPUT=""
 CLI dispatch >/dev/null 2>&1
 expect "cancelling the prompt starts nothing" bash -c "! grep -q 'Grok is working' '$STUB_LOG'"
@@ -574,7 +602,7 @@ SID=$(python3 "$P/lib/agents.py" sessions --limit 50 | jq -r 'select(.cwd == "'"
 expect "resume ID reopens that session in its project folder" bash -c "'$P/bin/omarchy-grok-build' resume '$SID' >/dev/null 2>&1; grep -q \"\[--resume\] \[$SID\] cwd=\[$HOME/Code/alpha\]\" '$STUB_LOG'"
 printf 'Fake: add a README\n' >"$WORK/picks"; export STUB_PICKS="$WORK/picks"
 : >"$STUB_LOG"; CLI resume >/dev/null 2>&1
-expect "resume picker (Omarchy menu): titles with project and age; the pick is resumed" bash -c "grep -q 'omarchy-menu-select \[Resume a Grok session\]' '$STUB_LOG' && grep -q 'alpha · ' '$STUB_LOG' && grep -q '\[--resume\] \[' '$STUB_LOG'"
+expect "resume picker (Omarchy menu): titles with project and age; the pick is resumed" bash -c "grep -q 'omarchy-menu-select \[Grok Build: resume a session\]' '$STUB_LOG' && grep -q 'alpha · ' '$STUB_LOG' && grep -q '\[--resume\] \[' '$STUB_LOG'"
 unset STUB_PICKS
 expect_fail "unknown session id: refused" CLI resume 0000-nope
 expect_fail "a session id with path or shell characters is refused" CLI resume '../x;ls'

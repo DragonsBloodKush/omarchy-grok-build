@@ -79,14 +79,14 @@ All three are free in Omarchy's defaults (Omarchy uses `SUPER+K`, `SUPER+ALT+K` 
 
 ## Quick dispatch
 
-1. Press <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd>. Omarchy's input box asks for the task.
+1. Press <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd>. Omarchy's input box (it only has a placeholder, not a separate title or hint) now reads *Describe what Grok should do, e.g. fix the failing tests…*. Enter continues, Esc cancels; next you'll pick a project. In a terminal the same step uses gum, with a header, that example as the placeholder, and a short hint line.
 2. Pick the project: the focused terminal's folder first, then git repositories you used Grok in recently, then repositories under `~/Code`, `~/Projects`, `~/src`, `~/Work` and similar (two levels deep; set `project_dirs` to change the list).
-3. Pick what Grok may do (skip the question with `dispatch_ask_mode=no`; the default is `dispatch_mode`, normally read-only):
+3. Pick what Grok may do. **Edit in a new git worktree** is listed first and is the default (change it with `dispatch_mode`; skip the question with `dispatch_ask_mode=no`). If the folder is not a git repository, a notification explains that a worktree isn't available and the picker offers in-place editing or read-only instead — it does not fail silently. The plugin **never** passes `--always-approve`.
 
 | Choice | Grok flags | What it can do |
 | --- | --- | --- |
-| **Read-only** (default) | `--permission-mode default` | Reads files and runs Grok's built-in read-only commands, then reports. Every edit or other command is refused. |
-| **Edit in a new git worktree** | `--permission-mode acceptEdits --worktree=omarchy-<id> --sandbox workspace` | Edits files in a fresh worktree under `~/.grok/worktrees/`, so your checkout is untouched. Other commands are refused. |
+| **Edit in a new git worktree** (default) | `--permission-mode acceptEdits --worktree=omarchy-<id> --sandbox workspace` | Edits files in a fresh worktree under `~/.grok/worktrees/`, so your checkout is untouched. Other commands are refused. |
+| **Read-only** | `--permission-mode default` | Reads files and runs Grok's built-in read-only commands, then reports. Every edit or other command is refused. |
 | **Edit files in place** | `--permission-mode acceptEdits --sandbox workspace` | Edits files in the project itself. Other commands are refused. |
 
 Grok runs as `grok -p` would (headless, `--prompt-file`, `--output-format json`, `--no-auto-update`) under its own session id, detached from the terminal, with a time limit (`dispatch_timeout_minutes`, 60 by default; then it is stopped like Ctrl+C). The plugin **never** passes `--always-approve`: in headless mode Grok refuses any tool call that would need your approval, so nothing beyond the chosen mode can happen. The workspace sandbox (Landlock + bubblewrap) keeps edits inside the project; if your kernel or setup cannot provide it, Grok refuses to start and the notification says why — set `dispatch_sandbox=off` to run without it. Project-level Grok config (`.grok/` in the repo) is not trusted by headless runs.
@@ -116,7 +116,7 @@ Optional, `~/.config/omarchy-grok-build/config`, one `key=value` per line (read 
 ```
 open_fallback=home          # home | picker | work   (no terminal focused)
 project_dirs=~/Code:~/Work  # where the project picker looks for git repos
-dispatch_mode=read          # read | worktree | edit (the preselected choice)
+dispatch_mode=worktree      # worktree | read | edit (the preselected choice)
 dispatch_ask_mode=yes       # no = always use dispatch_mode
 dispatch_sandbox=auto       # auto | off | read-only | strict
 dispatch_timeout_minutes=60
