@@ -8,7 +8,8 @@ import qs.Ui
 //
 //   click        open Grok's agents view in the focused terminal's folder
 //                (installs it first, in a floating terminal, if it is missing)
-//   middle-click open the same agents view with the dispatch box ready
+//   middle-click open the same agents view (cursor on + New Agent; the
+//                dispatch box is focused only when no agents are open)
 //                (dispatch_ui=form: the opt-in background-run form instead)
 //   right-click  manager: resume, dispatched tasks, install/update, keybindings...
 //

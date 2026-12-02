@@ -7,11 +7,11 @@
 #                                      focused terminal's folder; `--chat` or open_view=chat
 #                                      gives the plain chat (--dir D, --home, --pick; extra
 #                                      args go to grok and imply the chat view)
-#   omarchy-grok-build dispatch        open Grok's agents view (`grok dashboard`) with the
-#                                      dispatch box ready, in the focused terminal's folder
+#   omarchy-grok-build dispatch        open `grok dashboard` in the focused terminal's folder.
+#                                      Cursor starts on + New Agent. The dispatch box is
+#                                      focused only when no agents are open.
 #                                      (`--form` or dispatch_ui=form: the gum window + a
-#                                      headless background run; --task/--dir/--mode too)
-#                                      (--task T, --dir D, --mode read|worktree|auto|auto-edit|edit)
+#                                      headless run; --task T --dir D --mode read|worktree|auto|auto-edit|edit)
 #   omarchy-grok-build resume [ID]     reopen a recent Grok session in its folder
 #   omarchy-grok-build jobs            recent dispatched tasks
 #   omarchy-grok-build agents [--json] running / waiting agents and today's tokens
@@ -578,7 +578,8 @@ cmd_dispatch() {
         launch_dispatch_window "${args[@]}"
       fi
     elif [[ $ui != menu && -z $task ]]; then
-      # Default: Grok's own agents view, dispatch box already focused (no flag can
+      # Default: Grok's own agents view. Cursor starts on + New Agent.
+      # The dispatch box is focused only when no agents are open (no flag can
       # pre-arm its worktree toggle; Grok starts it off and does not store it).
       if [[ -n $dir ]]; then cmd_open --agents --dir "$dir"
       else cmd_open --agents
@@ -837,10 +838,10 @@ cmd_integrate() {
       cat <<'EOF'
 This adds one file of its own, ~/.grok/hooks/omarchy-grok-build.json, so the bar can
 count Grok sessions that are waiting for your answer (Grok keeps that in memory only).
-The hook writes a small marker under ~/.local/state; it never blocks or changes Grok.
+The hook writes a small marker under ~/.local/state. It does not deny or change what Grok does.
 
-Note, from Grok's docs: while any personal hook exists, Grok asks you to trust each
-project folder once (not your home folder) before it runs hooks there.
+Grok runs hooks in ~/.grok/hooks without asking you to trust a folder. Hooks that
+live inside a project are skipped until you trust that project.
 Remove it any time with: omarchy-grok-build unintegrate hooks
 EOF
     else

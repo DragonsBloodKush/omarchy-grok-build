@@ -152,7 +152,7 @@ def menu_entries() -> dict:
             "icon": ICON,
             "iconFont": "omarchy",
             "label": "Grok Build: Dispatch",
-            "description": "Give Grok a task to run in the background on a project",
+            "description": "Open Grok's agents view in this folder, ready to start a task",
             "aliases": ["grok task", "grok dispatch"],
             "when": when,
             "action": f"{launcher} dispatch",
