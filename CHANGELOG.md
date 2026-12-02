@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Plugin id is now `dragonsbloodkush.grok-build` (was `puna1.grok-build`); author and copyright holder are Brent Norris. Install from the public repo: `omarchy plugin add https://github.com/DragonsBloodKush/omarchy-grok-build --enable`.
+
+
 ## 0.4.0
 
 - **Dispatch opens Grok's agents view.** <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd>, middle-click and *Grok Build: Dispatch* now open `grok dashboard` in the focused terminal's folder, with the dispatch box already focused (Grok's default). Grok has no flag to pre-arm the dashboard's worktree toggle or pre-fill the box, so the plugin just opens it. The gum form + headless background run is opt-in: `dispatch_ui=form` (or `--form`, or *Dispatch in the background* in the manager). `dispatch_ui=menu` keeps the one-line prompt; `window` is still accepted as a synonym for `form`.
@@ -37,7 +42,7 @@
 
 ## 0.1.0
 
-- Bar widget (`puna1.grok-build`): status icon with version / update dot, click to launch.
+- Bar widget (then `puna1.grok-build`): status icon with version / update dot, click to launch.
 - `omarchy-grok-build` CLI: verified install and update of Grok Build into `~/.grok`, no root.
 - Opt-in Omarchy menu entries and a `SUPER + SHIFT + K` keybinding, both reversible byte-for-byte.
 - Offline test-suite (89 checks) plus an `--online` real-download check.

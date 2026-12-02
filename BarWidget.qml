@@ -20,7 +20,7 @@ import qs.Ui
 // Strings live in i18n/ (Omarchy plugin guide: Translations + live language).
 BarWidget {
   id: root
-  moduleName: "puna1.grok-build"
+  moduleName: "dragonsbloodkush.grok-build"
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
