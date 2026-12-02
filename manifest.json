@@ -6,7 +6,7 @@
   "author": "Brent Norris",
   "license": "MIT",
   "homepage": "https://x.ai/build",
-  "description": "Unofficial helper that installs Grok Build (xAI's terminal coding agent) and adds an Omarchy bar item, menu entries and keybindings to open it.",
+  "description": "Unofficial helper that installs Grok Build (xAI's terminal coding agent) and adds an Omarchy bar item. Menu entries and keybindings are added only when you ask.",
   "kinds": [
     "bar-widget"
   ],

@@ -15,7 +15,7 @@
   "tooltip.waitingOff": "Waiting count off (manager: Add waiting-count hook)",
   "tooltip.tokensToday": "%1 tokens today",
   "tooltip.updateManaged": "Update available: %1",
-  "tooltip.updatePackaged": "Update available: %1 (via your package manager)",
+  "tooltip.updatePackaged": "Update available: %1 (update it the way you installed it)",
   "tooltip.notSignedIn": "Not signed in yet",
   "tooltip.hints": "Click: agents   Middle-click: dispatch   Right-click: manage"
 }
