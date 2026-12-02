@@ -2,6 +2,8 @@
 
 Install, update and launch [Grok Build](https://x.ai/build) — xAI's terminal coding agent, the `grok` command — from your Omarchy bar, the Omarchy menu and a keyboard shortcut.
 
+<img src="preview.png" alt="Grok Build on Omarchy: bar status tooltip and an agent session" width="960">
+
 - **Dispatch in Grok's own UI**: <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> (or middle-click) opens the same agents view with the dispatch box already focused, in the folder of the terminal you are looking at. The optional background form (`dispatch_ui=form`) is still there if you want a headless run.
 - **Agents view by default**: <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> opens Grok Build's own agents dashboard (`grok dashboard`: all your sessions, what each is doing, a dispatch box) in that same folder. Prefer the plain chat? `open_view=chat`.
 - **One-click resume**: <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd> lists your recent Grok sessions and reopens the one you pick in its project folder.
