@@ -22,6 +22,8 @@ def opt(name):
             return a.split("=", 1)[1]
     return None
 
+if args[:1] == ["dashboard"]:  # the agents view; STUB_NO_DASHBOARD=1 plays a grok without it
+    sys.exit(2 if os.environ.get("STUB_NO_DASHBOARD") == "1" else 0)
 if "--resume" in args or "-r" in args:
     sys.exit(0)  # interactive resume: nothing to emulate
 prompt = open(opt("--prompt-file")).read() if opt("--prompt-file") else ""

@@ -455,7 +455,28 @@ TERMPID=$(pgrep -n -f "script -qfc cd '$HOME/Code/beta'")
 export STUB_ACTIVE_PID=$TERMPID
 expect "focused-cwd reads the shell's folder in the focused terminal" bash -c "[[ \$(python3 '$P/lib/agents.py' focused-cwd) == '$HOME/Code/beta' ]]"
 : >"$STUB_LOG"; CLI open >/dev/null 2>&1
-expect "SUPER+SHIFT+K action: grok opens in that folder" grep -q "omarchy-launch-tui \[--app-id=org.omarchy.grok\] \[--title=Grok Build\] \[$HOME/.grok/bin/grok\] cwd=\[$HOME/Code/beta\]" "$STUB_LOG"
+expect "SUPER+SHIFT+K action: Grok's agents view (grok dashboard) opens in that folder" grep -q "omarchy-launch-tui \[--app-id=org.omarchy.grok\] \[--title=Grok Build\] \[$HOME/.grok/bin/grok\] \[dashboard\] cwd=\[$HOME/Code/beta\]" "$STUB_LOG"
+: >"$STUB_LOG"; CLI open --chat >/dev/null 2>&1
+expect "open --chat: the plain chat, no dashboard argument" grep -q "\[$HOME/.grok/bin/grok\] cwd=\[$HOME/Code/beta\]" "$STUB_LOG"
+mkdir -p "$HOME/.config/omarchy-grok-build"; echo 'open_view=chat' >"$HOME/.config/omarchy-grok-build/config"
+: >"$STUB_LOG"; CLI open >/dev/null 2>&1
+expect "open_view=chat switches the agents view off" bash -c "grep -q 'cwd=\[$HOME/Code/beta\]' '$STUB_LOG' && ! grep -q dashboard '$STUB_LOG'"
+echo 'open_view=chat' >"$HOME/.config/omarchy-grok-build/config"; : >"$STUB_LOG"; CLI open --agents >/dev/null 2>&1
+expect "open --agents overrides open_view=chat for one launch" grep -q "\[dashboard\] cwd=" "$STUB_LOG"
+rm -f "$HOME/.config/omarchy-grok-build/config"
+: >"$STUB_LOG"; STUB_NO_DASHBOARD=1 CLI open >/dev/null 2>&1
+expect "a grok without the dashboard subcommand: plain chat" bash -c "grep -q 'cwd=\[$HOME/Code/beta\]' '$STUB_LOG' && ! grep -q dashboard '$STUB_LOG'"
+: >"$STUB_LOG"; GROK_AGENT_DASHBOARD=0 CLI open >/dev/null 2>&1
+expect "GROK_AGENT_DASHBOARD=0 (Grok's own off switch): plain chat" bash -c "! grep -q dashboard '$STUB_LOG' && grep -q omarchy-launch-tui '$STUB_LOG'"
+printf '[ui]\nenabled = false\n[dashboard]\nenabled = false\n' >"$HOME/.grok/config.toml"
+: >"$STUB_LOG"; CLI open >/dev/null 2>&1
+expect "[dashboard] enabled = false in Grok's config.toml: plain chat" bash -c "! grep -q dashboard '$STUB_LOG' && grep -q omarchy-launch-tui '$STUB_LOG'"
+printf '[ui]\nenabled = false\n[dashboard]\npreview = true\n' >"$HOME/.grok/config.toml"
+: >"$STUB_LOG"; CLI open >/dev/null 2>&1
+expect "...but another section's enabled = false does not turn it off" grep -q "\[dashboard\] cwd=" "$STUB_LOG"
+rm -f "$HOME/.grok/config.toml"
+: >"$STUB_LOG"; CLI open -- "fix the build" >/dev/null 2>&1
+expect "a prompt for grok means the chat view (the dashboard takes none)" bash -c "grep -q '\[fix the build\] cwd=' '$STUB_LOG' && ! grep -q dashboard '$STUB_LOG'"
 export STUB_ACTIVE_PID=$$
 expect_fail "a window that is not a terminal's shell gives no folder" python3 "$P/lib/agents.py" focused-cwd
 : >"$STUB_LOG"; CLI open >/dev/null 2>&1
@@ -596,11 +617,89 @@ unset STUB_INPUT STUB_PICKS
 expect "jobs lists them" bash -c "[[ \$('$P/bin/omarchy-grok-build' jobs --list | wc -l) -ge 8 ]]"
 
 # --------------------------------------------------------------------------
+section "dispatch window (floating terminal + gum form)"
+new_home win
+mkdir -p "$HOME/.grok/bin" "$HOME/Code/alpha" "$HOME/Code/beta" "$HOME/notgit"
+git -C "$HOME/Code/alpha" init -q; git -C "$HOME/Code/beta" init -q
+cp "$T/fake_grok_headless.py" "$HOME/.grok/bin/grok"; echo '{}' >"$HOME/.grok/auth.json"
+export FAKE_GROK_LOG="$WORK/grok-win.log"; : >"$FAKE_GROK_LOG"
+export PATH="$T/stubs-gum:$PATH" GUM_SCRIPT="$WORK/gum-script"
+: >"$STUB_LOG"
+CLI dispatch >/dev/null 2>&1
+expect "keybinding path: opens a floating Omarchy terminal (org.omarchy.terminal) running the form, not the one-line box" bash -c "
+  grep -q \"omarchy-launch-tui \\[--app-id=org.omarchy.terminal\\] \\[--title=Grok Build: dispatch\\] \\[$P/bin/omarchy-grok-build\\] \\[dispatch\\] \\[--form\\]\" '$STUB_LOG' &&
+  ! grep -q omarchy-menu-input '$STUB_LOG'"
+expect "...and starts no job by itself" bash -c "[[ -z \$(python3 '$P/lib/jobs.py' list) ]]"
+: >"$STUB_LOG"; CLI dispatch --task "from the bar" >/dev/null 2>&1
+expect "arguments given up front are forwarded to the window" grep -q "\\[--form\\] .*\\[--task\\] \\[from the bar\\]" "$STUB_LOG"
+mkdir -p "$HOME/.config/omarchy-grok-build"; echo 'dispatch_ui=menu' >"$HOME/.config/omarchy-grok-build/config"
+: >"$STUB_LOG"; STUB_INPUT="" CLI dispatch >/dev/null 2>&1
+expect "dispatch_ui=menu keeps Omarchy's one-line prompt" bash -c "grep -q omarchy-menu-input '$STUB_LOG' && ! grep -q 'org.omarchy.terminal' '$STUB_LOG'"
+rm -f "$HOME/.config/omarchy-grok-build/config"
+
+# the form itself, driven by a scripted gum
+printf 'first line\\nsecond line\nalpha\nworktree\nyes\n' >"$GUM_SCRIPT"
+: >"$STUB_LOG"
+expect "form: task -> project -> permissions -> confirm -> job" CLI dispatch --form --first "$HOME/Code/beta"
+J=$(python3 "$P/lib/jobs.py" list --limit 1 | jq -r .id); [[ -n $J ]] && for _ in $(seq 1 100); do [[ $(python3 "$P/lib/jobs.py" show "$J" | jq -r .status) =~ ^(running|starting)$ ]] || break; sleep 0.1; done
+expect "...a multi-line task arrives intact, in a worktree, on the picked project" bash -c "[[ \$(python3 '$P/lib/jobs.py' show '$J' | jq -r '[.project,.mode]|join(\",\")') == 'alpha,worktree' ]] && [[ \$(cat '$HOME/.local/state/omarchy-grok-build/jobs/$J/prompt.txt') == \$'first line\\nsecond line' ]]"
+expect "step 1 is a text area (gum write) with a title and an example" bash -c "grep -q 'gum write \\[--header\\] \\[What should Grok do?\\] \\[--placeholder\\] \\[Describe the task, e.g. fix the failing tests in api/\\]' '$STUB_LOG'"
+expect "step 2 is a filter list led by the folder of the terminal you were in, plus Home and Other" bash -c "grep 'rows=' '$STUB_LOG' | head -1 | grep -q 'beta  (focused terminal).*alpha.*Home folder.*Other folder'"
+expect "step 3 offers the worktree first" bash -c "grep 'rows=' '$STUB_LOG' | sed -n 2p | grep -q '^rows=.*Edit in a new git worktree.* | .*Read-only'"
+expect "step 3's header says what it is" grep -q "3 of 3 · What may Grok change?" "$STUB_LOG"
+expect "the confirm step shows a summary and asks to Start" bash -c "grep -q 'Access   Edit in a new git worktree' '$STUB_LOG' && grep -q 'gum confirm \\[--affirmative\\] \\[Start\\] \\[--negative\\] \\[Cancel\\]' '$STUB_LOG'"
+expect "no --always-approve anywhere on the way" bash -c "! grep -q -- '--always-approve' '$FAKE_GROK_LOG'"
+
+N0=$(python3 "$P/lib/jobs.py" list | wc -l)
+printf 'CANCEL\n' >"$GUM_SCRIPT"; CLI dispatch --form >/dev/null 2>&1
+printf 'a task\nalpha\nworktree\nno\n' >"$GUM_SCRIPT"; CLI dispatch --form >/dev/null 2>&1
+printf 'a task\nCANCEL\n' >"$GUM_SCRIPT"; CLI dispatch --form >/dev/null 2>&1
+expect "cancel at the task, the project or the confirm: nothing starts" bash -c "[[ \$(python3 '$P/lib/jobs.py' list | wc -l) == $N0 ]]"
+printf '\n \nretry task\nalpha\nRead-only\nyes\n' >"$GUM_SCRIPT"
+expect "an empty task asks again instead of starting" CLI dispatch --form
+J=$(python3 "$P/lib/jobs.py" list --limit 1 | jq -r .id)
+expect "...and the second try is what runs (read-only picked)" bash -c "[[ \$(python3 '$P/lib/jobs.py' show '$J' | jq -r '[.task,.mode]|join(\",\")') == 'retry task,read' ]]"
+
+: >"$STUB_LOG"
+printf 'x\nOther folder\n%s\nRead-only\nyes\n' "$HOME/notgit" >"$GUM_SCRIPT"
+CLI dispatch --form >/dev/null 2>&1
+expect "Other folder + a non-git folder: the form says so and offers only read-only / in place" bash -c "
+  grep -q 'Not a git repo: what may Grok change' '$STUB_LOG' &&
+  ! grep 'rows=' '$STUB_LOG' | tail -1 | grep -q worktree &&
+  [[ \$(python3 '$P/lib/jobs.py' list --limit 1 | jq -r .project) == notgit ]]"
+printf 'x\nOther folder\n/no/such/folder\nCANCEL\n' >"$GUM_SCRIPT"; : >"$STUB_LOG"
+CLI dispatch --form >/dev/null 2>&1
+expect "Other folder: a path that is not a folder is refused with a message" grep -q "Not a folder: /no/such/folder" "$STUB_LOG"
+
+N0=$(python3 "$P/lib/jobs.py" list | wc -l)
+printf 'alpha\nyes\n' >"$GUM_SCRIPT"; : >"$STUB_LOG"
+CLI dispatch --form --task "given up front" --mode read >/dev/null 2>&1
+expect "values given up front are not asked again (only the project here)" bash -c "! grep -q 'gum write' '$STUB_LOG' && grep -q '2 of 3 · Which project?' '$STUB_LOG' && ! grep -q '3 of 3' '$STUB_LOG'"
+: >"$STUB_LOG"; : >"$GUM_SCRIPT"
+CLI dispatch --form --task "all given" --mode read --dir "$HOME/Code/alpha" >/dev/null 2>&1
+expect "everything given up front: no questions at all, it just starts" bash -c "! grep -q 'gum filter\\|gum choose\\|gum write\\|gum confirm' '$STUB_LOG' && [[ \$(python3 '$P/lib/jobs.py' list | wc -l) == $((N0 + 2)) ]]"
+expect "an error in the window keeps it open until a key is pressed (and exits non-zero)" bash -c "! '$P/bin/omarchy-grok-build' dispatch --form --task x --dir /no/such/dir </dev/null >'$WORK/win-err.txt' 2>&1 && grep -q 'Press any key' '$WORK/win-err.txt'"
+sleep 1.5
+export PATH="${PATH#"$T"/stubs-gum:}"; unset GUM_SCRIPT
+
+if [[ -n ${GUM_BIN:-} && -x ${GUM_BIN:-} ]]; then
+  # a real gum (GUM_BIN=/path/to/gum): the same flags as above, driven through a pty
+  expect "real gum accepts every flag the form passes" bash -c "
+    d=\$(mktemp -d); ln -s '$GUM_BIN' \$d/gum
+    for args in 'write --header H --placeholder P --width 60 --height 9 --char-limit 4000 --help' \\
+                'filter --header H --placeholder P --height 14 --help' 'choose --header H --height 15 --help' \\
+                'input --header H --placeholder P --width 60 --help' 'confirm --affirmative A --negative B --help' \\
+                'style --bold --border rounded --padding \"0 2\" --width 50 --faint --help'; do
+      \$d/gum \$args >/dev/null 2>&1 || { echo \"flags rejected: \$args\"; exit 1; }
+    done; rm -rf \$d"
+else skp "real gum flags (set GUM_BIN=/path/to/gum)"; fi
+
+# --------------------------------------------------------------------------
 section "one-click resume"
 : >"$STUB_LOG"
 SID=$(python3 "$P/lib/agents.py" sessions --limit 50 | jq -r 'select(.cwd == "'"$HOME/Code/alpha"'") | .sessionId' | head -1)
 expect "resume ID reopens that session in its project folder" bash -c "'$P/bin/omarchy-grok-build' resume '$SID' >/dev/null 2>&1; grep -q \"\[--resume\] \[$SID\] cwd=\[$HOME/Code/alpha\]\" '$STUB_LOG'"
-printf 'Fake: add a README\n' >"$WORK/picks"; export STUB_PICKS="$WORK/picks"
+printf 'Fake: retry task\n' >"$WORK/picks"; export STUB_PICKS="$WORK/picks"
 : >"$STUB_LOG"; CLI resume >/dev/null 2>&1
 expect "resume picker (Omarchy menu): titles with project and age; the pick is resumed" bash -c "grep -q 'omarchy-menu-select \[Grok Build: resume a session\]' '$STUB_LOG' && grep -q 'alpha · ' '$STUB_LOG' && grep -q '\[--resume\] \[' '$STUB_LOG'"
 unset STUB_PICKS

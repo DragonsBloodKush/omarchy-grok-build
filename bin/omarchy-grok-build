@@ -3,10 +3,13 @@
 # omarchy-grok-build: manage and launch Grok Build (xAI's terminal coding agent, `grok`).
 #
 #   omarchy-grok-build                 interactive manager
-#   omarchy-grok-build open [args]     open `grok` in the focused terminal's folder
-#                                      (--dir D, --home, --pick; extra args go to grok)
-#   omarchy-grok-build dispatch        give Grok a task to run in the background on a
-#                                      project; a notification says when it is done
+#   omarchy-grok-build open [args]     open Grok Build's agents view (`grok dashboard`) in the
+#                                      focused terminal's folder; `--chat` or open_view=chat
+#                                      gives the plain chat (--dir D, --home, --pick; extra
+#                                      args go to grok and imply the chat view)
+#   omarchy-grok-build dispatch        a small window asks for a task, a project and what Grok
+#                                      may change, then runs it in the background; a
+#                                      notification says when it is done
 #                                      (--task T, --dir D, --mode read|worktree|edit)
 #   omarchy-grok-build resume [ID]     reopen a recent Grok session in its folder
 #   omarchy-grok-build jobs            recent dispatched tasks
@@ -76,7 +79,12 @@ cfg() { # cfg key default
   echo "${value:-$2}"
 }
 
-interactive() { [[ -t 0 && -t 1 ]]; }
+# Decided once, up front: inside $(...) stdout is a pipe, which would read as "not a terminal".
+INTERACTIVE=0
+[[ -t 0 && -t 1 ]] && INTERACTIVE=1
+interactive() { ((INTERACTIVE)); }
+# Asking in a terminal: a real one, or the dispatch window's form.
+tty_ui() { interactive || [[ ${FORM:-0} == 1 ]]; }
 
 # Text input: gum in a terminal, Omarchy's own menu prompt on the desktop.
 # Returns 2 when neither is available, so the caller can reopen itself in a terminal.
@@ -105,15 +113,19 @@ ui_select() { # ui_select "prompt" rows...
   (($#)) || return 1
   local rows=("$@") shown=()
   for i in "${rows[@]}"; do shown+=("$(cut -f1-3 <<<"$i")"); done
-  if interactive && have gum; then
+  if tty_ui && have gum; then
     local labels=()
     for i in "${rows[@]}"; do labels+=("$(cut -f2 <<<"$i")  $(cut -f3 <<<"$i" | sed "s|^$HOME|~|")"); done
-    picked=$(printf '%s\n' "${labels[@]}" | gum choose --header "$prompt" --height 15) || return 1
+    if [[ ${UI_FILTER:-0} == 1 ]]; then
+      picked=$(printf '%s\n' "${labels[@]}" | gum filter --header "$prompt" --placeholder "type to filter" --height 14) || return 1
+    else
+      picked=$(printf '%s\n' "${labels[@]}" | gum choose --header "$prompt" --height 15) || return 1
+    fi
     for i in "${!labels[@]}"; do
       [[ ${labels[i]} == "$picked" ]] && { cut -f4 <<<"${rows[i]}"; return 0; }
     done
     return 1
-  elif ! interactive && have omarchy-menu-select && have omarchy-shell; then
+  elif ! tty_ui && have omarchy-menu-select && have omarchy-shell; then
     picked=$(omarchy-menu-select "$prompt" "${shown[@]}" -- --width 800) || return 1
     for i in "${!rows[@]}"; do
       [[ $(cut -f2,3 <<<"${rows[i]}") == "$picked" || $(cut -f2 <<<"${rows[i]}") == "$picked" ]] && { cut -f4 <<<"${rows[i]}"; return 0; }
@@ -287,8 +299,24 @@ cmd_status() {
 # ---------------------------------------------------------------------------
 # open / install / update / login
 # ---------------------------------------------------------------------------
+# The Agent Dashboard (`grok dashboard`) is the terminal's own agents view: a list of your
+# sessions plus a dispatch box. It needs a grok that has the subcommand and is not switched
+# off in Grok's config.
+dashboard_ok() { # dashboard_ok /path/to/grok
+  local toml="${GROK_HOME:-$HOME/.grok}/config.toml"
+  [[ ${GROK_AGENT_DASHBOARD:-} == 0 ]] && return 1
+  if [[ -r $toml ]] && awk '
+      /^[[:space:]]*\[/ { sec = $0; next }
+      sec ~ /^[[:space:]]*\[dashboard\]/ && /^[[:space:]]*enabled[[:space:]]*=[[:space:]]*false/ { off = 1 }
+      /^[[:space:]]*dashboard\.enabled[[:space:]]*=[[:space:]]*false/ { off = 1 }
+      END { exit !off }' "$toml"; then
+    return 1
+  fi
+  timeout 10 "$1" dashboard --help >/dev/null 2>&1
+}
+
 cmd_open() {
-  local where=auto dir="" bin
+  local where=auto dir="" bin view=""
   while (($#)); do
     case $1 in
     --dir)
@@ -299,6 +327,8 @@ cmd_open() {
     --home) where=home ;;
     --pick) where=pick ;;
     --here) where=auto ;;
+    --agents) view=agents ;;
+    --chat) view=chat ;;
     --) shift; break ;;
     *) break ;;
     esac
@@ -323,6 +353,11 @@ cmd_open() {
     [[ -d $HOME/Work && $(cfg open_fallback home) == work ]] && dir=$HOME/Work
   fi
   [[ -d $dir ]] || die "not a folder: $dir"
+  [[ -n $view ]] || view=$(cfg open_view agents)
+  # Extra arguments are for the chat (a prompt, --continue, ...); the dashboard takes none.
+  if [[ $view != chat ]] && (($# == 0)) && dashboard_ok "$bin"; then
+    launch_grok "$dir" dashboard
+  fi
   launch_grok "$dir" "$@"
 }
 
@@ -343,9 +378,12 @@ project_rows() { # project_rows [first-dir]
 
 pick_project() { # pick_project "prompt" -> folder
   local focused rows=()
-  focused=$(python3 "$AGENTS" focused-cwd 2>/dev/null) || focused=""
+  # The dispatch window is itself the focused window, so its caller names the folder.
+  focused=${FIRST_DIR:-}
+  [[ -n $focused ]] || focused=$(python3 "$AGENTS" focused-cwd 2>/dev/null) || focused=""
   mapfile -t rows < <(project_rows "$focused")
   rows+=($'\xef\x80\x95\tHome folder\t~\t'"$HOME")
+  [[ ${FORM:-0} == 1 ]] && rows+=($'\xef\x81\xbc\tOther folder…\ttype a path\t__other__')
   ui_select "$1" "${rows[@]}"
 }
 
@@ -371,8 +409,9 @@ pick_dispatch_mode() { # pick_dispatch_mode dir [preferred]
   ask=$(cfg dispatch_ask_mode yes)
 
   if ((git == 0)) && [[ $preferred == worktree ]]; then
-    notify "That folder isn't a git repository" \
+    [[ ${FORM:-0} == 1 ]] || notify "That folder isn't a git repository" \
       "${dir/#$HOME/\~} — a new worktree isn't available. Choose to edit in place, or stay read-only."
+    interactive && echo "Note: ${dir/#$HOME/\~} isn't a git repository, so a new worktree isn't available." >&2
     preferred="read"
     ask=yes
   fi
@@ -388,7 +427,10 @@ pick_dispatch_mode() { # pick_dispatch_mode dir [preferred]
     seen+="$m "
     rows+=("$(mode_row "$m")")
   done
-  if ((git)); then
+  if [[ ${FORM:-0} == 1 ]]; then
+    header="3 of 3 · What may Grok change?"
+    ((git)) || header="3 of 3 · Not a git repo: what may Grok change?"
+  elif ((git)); then
     header="Grok Build: what may this task change?"
   else
     header="Grok Build: this folder isn't a git repo"
@@ -399,6 +441,81 @@ pick_dispatch_mode() { # pick_dispatch_mode dir [preferred]
 # ---------------------------------------------------------------------------
 # quick dispatch
 # ---------------------------------------------------------------------------
+
+# ---- the dispatch window ---------------------------------------------------------
+# A small floating Omarchy terminal running a step-by-step gum form: task text area,
+# project filter, permissions, summary and confirm. Omarchy's own input box is a single
+# line, which is not enough room to describe a task.
+FORM=0
+FIRST_DIR=""
+
+form_head() { # form_head "subtitle"  (drawn on stderr: callers run inside $(...))
+  [[ -t 2 ]] && printf '\033[H\033[2J' >&2
+  gum style --bold --border rounded --padding "0 2" --width 50 "Grok Build" "$1" >&2
+  gum style --faint "Ctrl+C cancels at any step." >&2
+  echo >&2
+}
+
+form_cols() { # a comfortable text width for this window
+  local c
+  c=$(tput cols 2>/dev/null) || c=80
+  [[ $c =~ ^[0-9]+$ ]] || c=80
+  ((c > 96)) && c=96
+  echo $((c - 4))
+}
+
+form_task() { # prints the task; non-zero = cancelled
+  local text
+  while :; do
+    form_head "Dispatch a background task  ·  step 1 of 3"
+    text=$(gum write --header "What should Grok do?" \
+      --placeholder "Describe the task, e.g. fix the failing tests in api/" \
+      --width "$(form_cols)" --height 9 --char-limit 4000) || return 1
+    [[ -n ${text//[[:space:]]/} ]] && break
+    gum style "Please describe the task first." >&2
+    sleep 1
+  done
+  printf '%s' "$text"
+}
+
+form_other_folder() { # prints an existing folder; non-zero = cancelled
+  local path
+  while :; do
+    form_head "Dispatch a background task  ·  step 2 of 3"
+    # shellcheck disable=SC2088 # a hint to the user, not a path
+    path=$(gum input --header "Which folder?" --placeholder "~/Code/my-project" --width "$(form_cols)") || return 1
+    path=${path/#\~/$HOME}
+    [[ -d $path ]] && { realpath -- "$path"; return 0; }
+    gum style "Not a folder: $path" >&2
+    sleep 1
+  done
+}
+
+form_confirm() { # form_confirm task dir mode
+  local mode_label
+  case $3 in
+  worktree) mode_label="Edit in a new git worktree (your checkout stays untouched)" ;;
+  edit) mode_label="Edit files in place (sandboxed to the project)" ;;
+  *) mode_label="Read-only (looks and reports)" ;;
+  esac
+  form_head "Dispatch a background task  ·  ready"
+  gum style --border normal --padding "0 1" \
+    "Task     $(tr '\n' ' ' <<<"$1" | sed 's/  */ /g' | cut -c1-120)" \
+    "Project  ${2/#$HOME/\~}" \
+    "Access   $mode_label"
+  echo
+  gum confirm --affirmative "Start" --negative "Cancel" "Run this in the background?"
+}
+
+# Runs the form as its own process when there is no terminal to ask in. The window is the
+# floating Omarchy terminal (app-id org.omarchy.terminal, 875x600, centred).
+launch_dispatch_window() { # launch_dispatch_window args...
+  local focused
+  focused=$(python3 "$AGENTS" focused-cwd 2>/dev/null) || focused=""
+  exec omarchy-launch-tui --app-id=org.omarchy.terminal --title="Grok Build: dispatch" \
+    "$SELF" dispatch --form ${focused:+--first "$focused"} "$@"
+}
+
 cmd_dispatch() {
   need_tools
   local task="" dir="" mode="" taskfile out rc bin args=("$@")
@@ -420,6 +537,11 @@ cmd_dispatch() {
       mode=${2:?--mode needs read, worktree or edit}
       shift
       ;;
+    --form) FORM=1 ;;
+    --first)
+      FIRST_DIR=${2:-}
+      shift
+      ;;
     *) die "dispatch: unknown option $1" ;;
     esac
     shift
@@ -434,32 +556,61 @@ cmd_dispatch() {
     return 0
   fi
 
+  local asked=0 hdr_project="Grok Build: pick a project"
+  if [[ $FORM != 1 ]] && [[ -z $task || -z $dir || -z $mode ]] && have gum; then
+    if interactive; then
+      FORM=1
+    elif [[ $(cfg dispatch_ui window) == window ]] && have omarchy-launch-tui; then
+      launch_dispatch_window "${args[@]}" # a window with a form; this process ends here
+    fi
+  fi
+  if [[ $FORM == 1 ]]; then
+    have gum || die "the dispatch window needs gum (omarchy-grok-build dispatch --task ... --dir ... works without it)"
+    # shellcheck disable=SC1090
+    have omarchy-restart-gum && source "$(command -v omarchy-restart-gum)" 2>/dev/null
+    hdr_project="2 of 3 · Which project?"
+  fi
+
   if [[ -z $task ]]; then
-    task=$(ui_input \
-      "Grok Build: dispatch a background task" \
-      "Describe what Grok should do, e.g. fix the failing tests" \
-      "Enter to continue, Esc to cancel. Next you'll pick a project.")
-    rc=$?
-    ((rc == 2)) && in_terminal dispatch "${args[@]}"
-    ((rc == 0)) || return 0
+    asked=1
+    if [[ $FORM == 1 ]]; then
+      task=$(form_task) || return 0
+    else
+      task=$(ui_input \
+        "Grok Build: dispatch a background task" \
+        "Describe what Grok should do, e.g. fix the failing tests" \
+        "Enter to continue, Esc to cancel. Next you'll pick a project.")
+      rc=$?
+      ((rc == 2)) && in_terminal dispatch "${args[@]}"
+      ((rc == 0)) || return 0
+    fi
   fi
   [[ -n ${task//[[:space:]]/} ]] || return 0
 
   if [[ -z $dir ]]; then
-    dir=$(pick_project "Grok Build: pick a project")
+    asked=1
+    [[ $FORM == 1 ]] && form_head "Dispatch a background task  ·  step 2 of 3"
+    dir=$(UI_FILTER=$FORM pick_project "$hdr_project")
     rc=$?
     ((rc == 2)) && in_terminal dispatch --task "$task" "${args[@]}"
     ((rc == 0)) || return 0
+    [[ $dir == __other__ ]] && { dir=$(form_other_folder) || return 0; }
   fi
   [[ -d $dir ]] || die "not a folder: $dir"
 
   if [[ -z $mode ]] || { [[ $mode == worktree ]] && ! is_git_repo "$dir"; }; then
+    asked=1
+    [[ $FORM == 1 ]] && form_head "Dispatch a background task  ·  step 3 of 3"
     mode=$(pick_dispatch_mode "$dir" "$mode")
     rc=$?
     ((rc == 2)) && in_terminal dispatch --task "$task" --dir "$dir"
     ((rc == 0)) || return 0
   fi
   case $mode in read | worktree | edit) ;; *) die "unknown mode $mode (read, worktree, edit)" ;; esac
+
+  if [[ $FORM == 1 ]] && ((asked)); then
+    form_confirm "$task" "$dir" "$mode" || return 0
+  fi
 
   taskfile=$(mktemp "${TMPDIR:-/tmp}/grok-task.XXXXXX") || die "mktemp failed"
   chmod 600 "$taskfile"
@@ -479,7 +630,13 @@ cmd_dispatch() {
   else
     notify "Grok is working on $project" "$task"
   fi
-  interactive && echo "Started: $(jq -r '.id' <<<"$out") ($mode) in $dir"
+  if [[ $FORM == 1 ]]; then
+    form_head "Started"
+    gum style "Grok is working on it in the background." "You'll get a notification when it is done."
+    sleep 1.5
+  else
+    interactive && echo "Started: $(jq -r '.id' <<<"$out") ($mode) in $dir"
+  fi
   return 0
 }
 
@@ -779,7 +936,7 @@ cmd_menu() {
     has_bind=$(jq -r '.keybinding' <<<"$integ")
     local has_hooks
     has_hooks=$(jq -r '.hooks' <<<"$integ")
-    local items=("Open Grok Build" "Dispatch a task" "Resume a session" "Dispatched tasks"
+    local items=("Open Grok Build (agents view)" "Open Grok Build (chat)" "Dispatch a task" "Resume a session" "Dispatched tasks"
       "Install / update Grok Build" "Sign in (grok login)")
     [[ $has_bind == true ]] && items+=("Remove keybindings") || items+=("Add keybindings")
     [[ $has_menu == true ]] && items+=("Remove menu entries") || items+=("Add menu entries")
@@ -787,7 +944,8 @@ cmd_menu() {
     items+=("Check setup (doctor)" "Quit")
     choice=$(printf '%s\n' "${items[@]}" | gum choose --header "Grok Build") || return 0
     case $choice in
-    "Open Grok Build") (cmd_open --pick) ;;
+    "Open Grok Build (agents view)") (cmd_open --agents --pick) ;;
+    "Open Grok Build (chat)") (cmd_open --chat --pick) ;;
     "Dispatch a task") (cmd_dispatch); pause ;;
     "Resume a session") (cmd_resume) ;;
     "Dispatched tasks") (cmd_jobs) ;;
@@ -821,7 +979,22 @@ main() {
   case $cmd in
   menu | manage) cmd_menu "$@" ;;
   open | launch) cmd_open "$@" ;;
-  dispatch | task) cmd_dispatch "$@" ;;
+  dispatch | task)
+    local a in_form=0
+    for a in "$@"; do [[ $a == --form ]] && in_form=1; done
+    if ((in_form)); then
+      # In the dispatch window: keep a failure on screen until a key is pressed.
+      (cmd_dispatch "$@")
+      rc=$?
+      if ((rc != 0 && rc != 130)); then
+        echo
+        printf 'Press any key to close. '
+        read -rsn1 || true
+      fi
+      exit "$rc"
+    fi
+    cmd_dispatch "$@"
+    ;;
   resume) cmd_resume "$@" ;;
   jobs) cmd_jobs "$@" ;;
   job-open) cmd_job_open "$@" ;;

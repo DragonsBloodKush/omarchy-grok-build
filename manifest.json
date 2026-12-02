@@ -2,11 +2,11 @@
   "schemaVersion": 1,
   "id": "puna1.grok-build",
   "name": "Grok Build",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "author": "puna1",
   "license": "MIT",
   "homepage": "https://x.ai/build",
-  "description": "Install, update and launch Grok Build (xAI's terminal coding agent) from the Omarchy bar, menu and keybindings: open it in the focused terminal's folder, dispatch background tasks with a desktop notification when done, resume recent sessions, and see running agents and today's tokens. Checksum-verified install, no root.",
+  "description": "Install, update and launch Grok Build (xAI's terminal coding agent) from the Omarchy bar, menu and keybindings: open its agents view in the focused terminal's folder, dispatch background tasks from a small form window with a desktop notification when done, resume recent sessions, and see running agents and today's tokens. Checksum-verified install, no root.",
   "kinds": [
     "bar-widget"
   ],
@@ -15,7 +15,7 @@
   },
   "barWidget": {
     "displayName": "Grok Build",
-    "description": "Running Grok agents, ones waiting for you, and today's tokens, from Grok's local files. Click to open Grok in the focused terminal's folder, middle-click to dispatch a task, right-click to manage.",
+    "description": "Running Grok agents, ones waiting for you, and today's tokens, from Grok's local files. Click to open Grok's agents view in the focused terminal's folder, middle-click to dispatch a task, right-click to manage.",
     "category": "AI",
     "aliases": [
       "grok",

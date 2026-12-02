@@ -1,0 +1,33 @@
+#!/bin/bash
+# test stub for gum, scripted by the lines of $GUM_SCRIPT (a file; one answer per call).
+#   write/input : prints the line.            filter/choose : prints the stdin row containing the line.
+#   confirm     : "yes" -> 0, "no" -> 1.      any answer "CANCEL" -> exit 130.      style : prints its text.
+log=${STUB_LOG:-/dev/null}
+sub=$1
+shift
+printf 'gum %s' "$sub" >>"$log"
+for a in "$@"; do printf ' [%s]' "$a" >>"$log"; done
+printf '\n' >>"$log"
+[[ $sub == style ]] && {
+  for a in "$@"; do [[ $a == -* ]] || printf '%s\n' "$a"; done
+  exit 0
+}
+want=$(head -1 "${GUM_SCRIPT:-/dev/null}" 2>/dev/null)
+[[ -n $want || $sub == write ]] || exit 1
+sed -i '1d' "$GUM_SCRIPT"
+[[ $want == CANCEL ]] && exit 130
+if [[ $sub == filter || $sub == choose ]]; then
+  rows=$(cat)
+  printf 'rows=%s\n' "${rows//$'\n'/ | }" >>"$log"
+  exec 3<<<"$rows"
+fi
+case $sub in
+write | input) printf '%s' "${want//\\n/$'\n'}" ;;
+filter | choose)
+  while IFS= read -r row <&3; do
+    [[ $row == *"$want"* ]] && { printf '%s\n' "$row"; exit 0; }
+  done
+  exit 1
+  ;;
+confirm) [[ $want == yes ]] ;;
+esac

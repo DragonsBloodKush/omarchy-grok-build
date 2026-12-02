@@ -80,7 +80,7 @@ BarWidget {
       lines.push(root.source === "managed" ? "Update available: " + root.latest : "Update available: " + root.latest + " (via your package manager)")
     }
     if (!root.signedIn) lines.push("Not signed in yet")
-    lines.push("Click: open   Middle-click: dispatch   Right-click: manage")
+    lines.push("Click: agents   Middle-click: dispatch   Right-click: manage")
     return lines.join("\n")
   }
 
