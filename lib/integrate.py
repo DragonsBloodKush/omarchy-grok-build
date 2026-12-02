@@ -224,15 +224,7 @@ def menu_remove() -> bool:
 
 
 def _created_flag(value: bool | None = None) -> bool:
-    flag = STATE / "created-menu-file"
-    if value is None:
-        return flag.exists()
-    if value:
-        STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-        flag.write_text("1\n")
-    else:
-        flag.unlink(missing_ok=True)
-    return value
+    return _note("created-menu-file", value)
 
 
 # --------------------------------------------------------------------------
@@ -352,12 +344,35 @@ def bind_add(keys: str, force: bool = False) -> str:
     if clash and not (force or bind_keys() and normalize_keys(bind_keys()).upper() == keys.upper()):
         raise IntegrateError(f"{keys} is already bound in {clash}. Pick another combination (--keys) or use --force.")
     _check_balanced(text, B_OPEN, B_CLOSE, BIND_FILE)
-    text = _strip(text, B_OPEN, B_CLOSE)
-    if text and not text.endswith("\n"):
-        text += "\n"
-    _backup(BIND_FILE, text)
-    _write(BIND_FILE, text + ("\n" if text.strip() else "") + bind_block(keys))
+    had_block = B_OPEN in text
+    if had_block:
+        text = _remove_bind_block(text)  # re-adding must not grow the file
+    else:
+        _backup(BIND_FILE, text)
+        _note("bindings-added-newline", bool(text) and not text.endswith("\n"))
+    sep = ("\n" if text.endswith("\n") else "\n\n") if text else ""
+    _write(BIND_FILE, text + sep + bind_block(keys))
     return keys
+
+
+def _remove_bind_block(text: str) -> str:
+    """Exact inverse of the add: drop the block, the blank line before it, and the newline we added."""
+    new = re.sub(r"\n?" + _block_re(B_OPEN, B_CLOSE).pattern, "", text, count=1, flags=re.S | re.M)
+    if _note("bindings-added-newline") and new.endswith("\n"):
+        new = new[:-1]
+    return new
+
+
+def _note(name: str, value: bool | None = None) -> bool:
+    flag = STATE / name
+    if value is None:
+        return flag.exists()
+    if value:
+        STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+        flag.write_text("1\n")
+    else:
+        flag.unlink(missing_ok=True)
+    return value
 
 
 def bind_remove() -> bool:
@@ -365,8 +380,8 @@ def bind_remove() -> bool:
     if text is None or B_OPEN not in text:
         return False
     _check_balanced(text, B_OPEN, B_CLOSE, BIND_FILE)
-    new = _strip(text, B_OPEN, B_CLOSE).rstrip("\n")
-    _write(BIND_FILE, new + "\n" if new else "")
+    _write(BIND_FILE, _remove_bind_block(text))
+    _note("bindings-added-newline", False)
     return True
 
 

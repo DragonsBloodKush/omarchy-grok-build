@@ -146,12 +146,13 @@ section "integration: edge cases"
 new_home edge
 printf '{\n  "a": {"label":"A","action":"true"}\n}' >"$HOME/.config/omarchy/extensions/omarchy-menu.jsonc" # no trailing newline, no trailing comma
 printf 'o.bind("SUPER + ALT + J", "Mine", "true")' >"$HOME/.config/hypr/bindings.lua"            # no trailing newline
-E_M=$(cat "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"); E_B=$(cat "$HOME/.config/hypr/bindings.lua")
+E_M0=$(sha256sum "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc" | cut -d" " -f1)
+E_B0=$(sha256sum "$HOME/.config/hypr/bindings.lua" | cut -d" " -f1)
 CLI integrate all --yes >/dev/null 2>&1
 expect "menu stays valid JSON when the last user row has no comma" bash -c "$(declare -f strip_jsonc); strip_jsonc '$HOME/.config/omarchy/extensions/omarchy-menu.jsonc'"
 CLI unintegrate >/dev/null 2>&1
-expect "menu restored exactly (no trailing newline case)" bash -c "[[ \"\$(cat '$HOME/.config/omarchy/extensions/omarchy-menu.jsonc')\" == \"\$E_M\" ]]" 
-expect "bindings restored exactly (no trailing newline case)" bash -c "[[ \"\$(cat '$HOME/.config/hypr/bindings.lua')\" == \"\$E_B\" ]]"
+expect "menu restored byte-for-byte (no trailing newline case)" bash -c "[[ \$(sha256sum '$HOME/.config/omarchy/extensions/omarchy-menu.jsonc' | cut -d' ' -f1) == $E_M0 ]]"
+expect "bindings restored byte-for-byte (no trailing newline case)" bash -c "[[ \$(sha256sum '$HOME/.config/hypr/bindings.lua' | cut -d' ' -f1) == $E_B0 ]]"
 
 new_home nofile
 rm -f "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"
@@ -214,7 +215,7 @@ start_server good || bad "test server did not start"
 expect "fresh install succeeds" FETCH install
 expect "binary runs and reports 9.9.9" bash -c "[[ \$('$HOME/.grok/bin/grok' --version) == 'grok 9.9.9 (testbuild)' ]]"
 expect "layout matches xAI's: relative link into ~/.grok/downloads" bash -c "[[ \$(readlink '$HOME/.grok/bin/grok') == ../downloads/grok-linux-x86_64 ]]"
-expect "~/.local/bin/grok link created for Omarchy's PATH" bash -c "[[ \$(readlink '$HOME/.local/bin/grok') == '$HOME/.grok/bin/grok' ]]"
+expect "the .local/bin/grok link is created (Omarchy puts that folder on PATH)" bash -c "[[ \$(readlink '$HOME/.local/bin/grok') == '$HOME/.grok/bin/grok' ]]"
 expect "no shell rc file was touched or created" bash -c "! ls '$HOME'/.bashrc '$HOME'/.zshrc '$HOME'/.profile '$HOME'/.bash_profile 2>/dev/null"
 expect "state records the sha256 and verification note" bash -c "jq -e '.sha256[\"9.9.9\"] | length == 64' '$HOME/.local/state/omarchy-grok-build/installed.json'"
 expect "no temp files left in downloads" bash -c "[[ -z \$(ls -A '$HOME/.grok/downloads' | grep -v '^grok-linux') ]]"
@@ -226,7 +227,7 @@ expect "check reports up to date" bash -c "[[ \$(python3 '$ROOT/lib/grokfetch.py
 build_fake 9.9.10 "$WORK/srv"; echo 9.9.10 >"$WORK/srv/stable"
 expect "check reports the update" bash -c "[[ \$(python3 '$ROOT/lib/grokfetch.py' check | jq -r .updateAvailable) == true ]]"
 expect "update to 9.9.10" FETCH install
-expect "now runs 9.9.10, state has both hashes" bash -c "[[ \$('$HOME/.grok/bin/grok' --version) == *9.9.10* ]] && jq -e '.sha256 | length == 1' '$HOME/.local/state/omarchy-grok-build/installed.json'"
+expect "now runs 9.9.10, state has both hashes" bash -c "[[ \$('$HOME/.grok/bin/grok' --version) == *9.9.10* ]] && jq -e '.sha256 | length == 2' '$HOME/.local/state/omarchy-grok-build/installed.json'"
 
 # a pre-existing foreign ~/.local/bin/grok must never be replaced
 new_home foreign
@@ -239,7 +240,9 @@ expect "an existing ~/.local/bin/grok of the user's is left alone" bash -c "[[ \
 new_home tamper1
 net_env
 start_server cdn-bad
-expect "CDN copy tampered: rejected by MD5, bucket copy used" bash -c "python3 '$ROOT/lib/grokfetch.py' install 2>&1 | grep -q 'MD5 mismatch' && [[ \$('$HOME/.grok/bin/grok' --version) == *9.9.10* ]]"
+OUT=$(FETCH install 2>&1)
+expect "CDN copy tampered: MD5 mismatch reported" grep -q 'MD5 mismatch' <<<"$OUT"
+expect "...and the bucket copy (same checks) was installed instead" bash -c "[[ \$('$HOME/.grok/bin/grok' --version) == *9.9.10* ]]"
 
 # tamper: everything bad -> fail, nothing installed
 new_home tamper2
@@ -270,8 +273,8 @@ expect "refusal left the older working binary in place" bash -c "[[ \$('$HOME/.g
 build_fake 9.9.11 "$WORK/srv"                                  # restore original bytes
 
 # transport rules
-expect_fail "plain http is refused" env GROKFETCH_TEST_PRIMARY="http://127.0.0.1:$PORT/cli" python3 "$ROOT/lib/grokfetch.py" latest
-expect_fail "unexpected host is refused" env GROKFETCH_TEST_LOOPBACK=0 GROKFETCH_TEST_PRIMARY="https://example.com/cli" python3 "$ROOT/lib/grokfetch.py" latest
+expect_fail "plain http is refused (no fallback to it either)" env GROKFETCH_TEST_PRIMARY="http://127.0.0.1:$PORT/cli" GROKFETCH_TEST_GCS_DOWNLOAD="http://127.0.0.1:$PORT/bucket/cli" python3 "$ROOT/lib/grokfetch.py" latest
+expect_fail "unexpected hosts are refused" env GROKFETCH_TEST_PRIMARY="https://example.com/cli" GROKFETCH_TEST_GCS_DOWNLOAD="https://example.org/cli" python3 "$ROOT/lib/grokfetch.py" latest
 expect_fail "invalid version string is refused" python3 "$ROOT/lib/grokfetch.py" install --version '1.0.0; rm -rf /'
 cp "$WORK/srv/grok-9.9.9-linux-x86_64.gz" "$WORK/srv/grok-8.8.8-linux-x86_64.gz"
 python3 - "$WORK/srv/grok-8.8.8-linux-x86_64.gz" <<'PY'
@@ -312,6 +315,7 @@ mv "$HOME/.grok.moved" "$HOME/.grok"; ln -s "$HOME/.grok/bin/grok" "$HOME/.local
 # a distro/pacman-style grok elsewhere is respected, never overwritten
 new_home pkg
 mkdir -p "$WORK/fakeusr/bin"; gcc -DFAKE_VERSION='"1.2.3"' -o "$WORK/fakeusr/bin/grok" "$T/fake_grok.c"
+# shellcheck disable=SC2016
 printf '#!/bin/sh\n[ "$1" = "-Qo" ] && exit 0\nexit 1\n' >"$WORK/fakeusr/bin/pacman"; chmod +x "$WORK/fakeusr/bin/pacman"
 export PATH="$WORK/fakeusr/bin:$PATH"
 expect "package-managed grok is detected and left to the package manager" bash -c "[[ \$('$P/bin/omarchy-grok-build' status --json --no-check | jq -r .source) == package ]] && '$P/bin/omarchy-grok-build' update | grep -q 'omarchy update' && [[ ! -e '$HOME/.grok/bin/grok' ]]"

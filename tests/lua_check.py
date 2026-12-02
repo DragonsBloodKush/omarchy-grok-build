@@ -12,7 +12,7 @@ bindings, home, expect = sys.argv[1], sys.argv[2], sys.argv[3]  # expect: bound 
 lua = lupa.LuaRuntime(unpack_returned_tuples=True)
 lua.execute(f'''
   calls = {{}}
-  o = {{ bind = function(keys, desc, cmd) calls[#calls+1] = keys .. "|" .. desc .. "|" .. cmd end }}
+  o = {{ bind = function(keys, desc, cmd) if desc == "Grok Build" then calls[#calls+1] = keys .. "|" .. desc .. "|" .. cmd end end }}
   local real_getenv = os.getenv
   os.getenv = function(k) if k == "HOME" then return "{home}" elseif k == "XDG_CONFIG_HOME" then return nil end return real_getenv(k) end
 ''')
