@@ -19,7 +19,7 @@ Works with Omarchy 4 (the Quickshell-based shell; plugin manifest `schemaVersion
 ## Install
 
 ```sh
-omarchy plugin add https://github.com/DragonsBloodKush/omarchy-grok-build --enable
+omarchy plugin add https://github.com/dbk-omarchy/omarchy-grok-build --enable
 ~/.config/omarchy/plugins/dragonsbloodkush.grok-build/bin/omarchy-grok-build integrate
 ```
 
@@ -74,7 +74,7 @@ Run `unintegrate` first, while the script is still installed. It deletes the men
 If you still have the earlier plugin `puna1.grok-build`, this removes it and installs this repository:
 
 ```sh
-~/.config/omarchy/plugins/puna1.grok-build/bin/omarchy-grok-build unintegrate && omarchy plugin remove puna1.grok-build --yes && omarchy plugin add https://github.com/DragonsBloodKush/omarchy-grok-build --enable --yes && ~/.config/omarchy/plugins/dragonsbloodkush.grok-build/bin/omarchy-grok-build integrate --yes
+~/.config/omarchy/plugins/puna1.grok-build/bin/omarchy-grok-build unintegrate && omarchy plugin remove puna1.grok-build --yes && omarchy plugin add https://github.com/dbk-omarchy/omarchy-grok-build --enable --yes && ~/.config/omarchy/plugins/dragonsbloodkush.grok-build/bin/omarchy-grok-build integrate --yes
 ```
 
 The waiting-count hook is removed with the old plugin and is not added again. To turn it back on: `~/.config/omarchy/plugins/dragonsbloodkush.grok-build/bin/omarchy-grok-build integrate hooks`.

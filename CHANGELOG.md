@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Repository moved to https://github.com/dbk-omarchy/omarchy-grok-build. The old DragonsBloodKush URL redirects. Plugin id is unchanged (`dragonsbloodkush.grok-build`), so existing installs keep updating.
+
 ## 0.4.1
 
 - Plugin id is now `dragonsbloodkush.grok-build` (was `puna1.grok-build`); author and copyright holder are Brent Norris. Install from the public repo: `omarchy plugin add https://github.com/DragonsBloodKush/omarchy-grok-build --enable`.
