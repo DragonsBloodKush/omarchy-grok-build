@@ -54,6 +54,20 @@ def on_int(*_):
     sys.exit(130)
 signal.signal(signal.SIGINT, on_int)
 
+if "HUGE" in prompt:
+    # More than the job output caps: stdout prefix is kept, stderr only the tail.
+    out = sys.stdout.buffer
+    err = sys.stderr.buffer
+    meg = b"H" * (1024 * 1024)
+    for _ in range(6):
+        out.write(meg)
+    out.flush()
+    err.write(b"HEAD-MARKER\n")
+    for _ in range(3):
+        err.write(b"S" * (1024 * 1024))
+    err.write(b"\nTAIL-MARKER unique-failure-tail\n")
+    err.flush()
+    sys.exit(1)
 if "FAIL" in prompt:
     print(json.dumps({"type": "error", "message": "Couldn't start session: simulated failure"}))
     print("Error: simulated failure", file=sys.stderr)

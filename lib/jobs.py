@@ -8,8 +8,9 @@
   jobs.py cancel JOB_ID        stop a running job (SIGINT, as Ctrl+C would)
 
 Each job lives in ~/.local/state/omarchy-grok-build/jobs/<id>/ (mode 0700):
-job.json, prompt.txt, result.json (Grok's --output-format json), result.md,
-stderr.log. Nothing is sent anywhere except by Grok itself.
+job.json, prompt.txt, result.json (Grok's --output-format json, at most 4 MiB),
+result.md, stderr.log (at most 256 KiB, the tail). Nothing is sent anywhere
+except by Grok itself.
 
 Permission modes (Grok's own, verified in its source and bundled docs: in a
 headless run "a tool call that needs approval is refused unless you pass
@@ -51,6 +52,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -69,6 +71,12 @@ MODES = {
 GLYPH = "\U000f06a9"  # nf-md-robot, as on the bar
 JOB_ID = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 MAX_TASK = 32 * 1024
+# Retained job output. stdout keeps a prefix (the headless result is one JSON
+# document). stderr keeps a tail, which is what a failure diagnosis needs.
+# agents.read_json refuses anything larger than 4 MiB, so the stdout cap matches.
+MAX_STDOUT_BYTES = 4 * 1024 * 1024
+MAX_STDERR_BYTES = 256 * 1024
+TAIL_BYTES = 8 * 1024
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -200,11 +208,77 @@ def notify(job: dict, headline: str, body: str, urgency: str) -> None:
             continue
 
 
-def _tail(path: Path, lines: int = 6) -> str:
+def _write_limited(path: Path, data: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+
+
+def _drain_prefix(src, dest: Path, limit: int) -> bool:
+    """Copy src to dest, keeping at most `limit` bytes. Further bytes are discarded.
+
+    Returns True when output was truncated. The pipe is drained either way so
+    the child does not block on a full pipe.
+    """
+    kept = 0
+    truncated = False
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        while True:
+            chunk = src.read(1 << 16)
+            if not chunk:
+                break
+            if kept >= limit:
+                truncated = True
+                continue
+            room = limit - kept
+            if len(chunk) > room:
+                fh.write(chunk[:room])
+                kept = limit
+                truncated = True
+            else:
+                fh.write(chunk)
+                kept += len(chunk)
+    return truncated
+
+
+def _drain_tail(src, dest: Path, limit: int) -> bool:
+    """Keep only the last `limit` bytes of src and write them to dest."""
+    buf = bytearray()
+    truncated = False
+    while True:
+        chunk = src.read(1 << 16)
+        if not chunk:
+            break
+        if len(buf) + len(chunk) > limit:
+            truncated = True
+        buf.extend(chunk)
+        if len(buf) > limit:
+            del buf[: len(buf) - limit]
+    _write_limited(dest, bytes(buf))
+    return truncated
+
+
+def _read_tail(path: Path, max_bytes: int) -> str:
+    """The last max_bytes of path, decoded. Does not read the rest of the file."""
     try:
-        text = path.read_text(errors="replace")
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - max_bytes))
+            data = fh.read(max_bytes)
     except OSError:
         return ""
+    text = data.decode("utf-8", "replace")
+    if size > max_bytes:
+        newline = text.find("\n")
+        if newline != -1:
+            text = text[newline + 1:]
+    return text
+
+
+def _tail(path: Path, lines: int = 6) -> str:
+    text = _read_tail(path, TAIL_BYTES)
     keep = [ln for ln in text.strip().splitlines() if ln.strip()][-lines:]
     return "\n".join(keep)
 
@@ -224,10 +298,7 @@ def permission_needed(*parts) -> str | None:
     chunks = []
     for p in parts:
         if isinstance(p, Path):
-            try:
-                chunks.append(p.read_text(errors="replace")[:8000])
-            except OSError:
-                pass
+            chunks.append(_read_tail(p, TAIL_BYTES))
         elif p:
             chunks.append(str(p))
     blob = "\n".join(chunks)
@@ -275,15 +346,36 @@ def run(jd: Path) -> int:
     env.pop("NO_COLOR", None)
     started = time.time()
     timed_out = False
-    with open(jd / "result.json", "wb") as out, open(jd / "stderr.log", "wb") as err:
-        os.chmod(jd / "result.json", 0o600)
-        os.chmod(jd / "stderr.log", 0o600)
+    try:
+        proc = subprocess.Popen(
+            cmd, cwd=job["dir"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+        )
+    except OSError as exc:
+        return _give_up(jd, job, f"could not start grok: {exc.strerror or exc}")
+    capture = {"stdout": False, "stderr": False}
+
+    def _capture_stdout() -> None:
         try:
-            proc = subprocess.Popen(cmd, cwd=job["dir"], stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env)
-        except OSError as exc:
-            return _give_up(jd, job, f"could not start grok: {exc.strerror or exc}")
-        job["grokPid"] = proc.pid
-        _write_json(jd / "job.json", job)
+            capture["stdout"] = _drain_prefix(proc.stdout, jd / "result.json", MAX_STDOUT_BYTES)
+        finally:
+            if proc.stdout:
+                proc.stdout.close()
+
+    def _capture_stderr() -> None:
+        try:
+            capture["stderr"] = _drain_tail(proc.stderr, jd / "stderr.log", MAX_STDERR_BYTES)
+        finally:
+            if proc.stderr:
+                proc.stderr.close()
+
+    t_out = threading.Thread(target=_capture_stdout, name="job-stdout")
+    t_err = threading.Thread(target=_capture_stderr, name="job-stderr")
+    t_out.start()
+    t_err.start()
+    job["grokPid"] = proc.pid
+    _write_json(jd / "job.json", job)
+    try:
         try:
             rc = proc.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
@@ -294,6 +386,11 @@ def run(jd: Path) -> int:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 rc = proc.wait()
+    finally:
+        t_out.join()
+        t_err.join()
+    if capture["stdout"] or capture["stderr"]:
+        job["outputTruncated"] = True
     result = agents.read_json(jd / "result.json")
     result = result if isinstance(result, dict) else {}
     text = str(result.get("text") or result.get("result") or "").strip()
