@@ -203,13 +203,28 @@ Grok Build runs as you and can edit files and run commands, so how it gets onto 
 What the plugin does when it installs or updates:
 
 1. Every request is **HTTPS**; a redirect to a plain-HTTP URL or to an unexpected host is refused. Only `x.ai` and `storage.googleapis.com` are contacted.
-2. The release number comes from `https://x.ai/cli/stable` (xAI's documented channel pointer), with the official bucket as a fallback.
-3. The artifact is downloaded from `https://x.ai/cli/` and its **size and MD5 are compared with the object metadata that the official Google Cloud Storage bucket `grok-build-public-artifacts` reports through its JSON API** — a second, independent channel from the CDN that served the bytes. A truncated, stale or swapped download is rejected and, if the CDN copy fails, the bucket copy must pass the same checks.
-4. The unpacked file must be a 64-bit **ELF executable for this CPU**, within a size cap, and must run and report exactly the requested version before it replaces anything. A failed install leaves your working copy untouched.
-5. The SHA-256 of every installed release is recorded (`~/.local/state/omarchy-grok-build/installed.json`); if the same version number ever arrives with different bytes, the update is refused.
-6. Everything is user-level. Nothing runs as root. Nothing is piped into a shell. Your `.bashrc`, `.zshrc` and other shell files are not edited (Omarchy already has `~/.local/bin` on `PATH`, where the plugin links `grok` if nothing is there yet).
+2. The release number comes from `https://x.ai/cli/stable` (xAI's documented channel pointer), with the public bucket as a fallback.
+3. The artifact is downloaded from `https://x.ai/cli/` and its **size and MD5 are compared with the object metadata** the public bucket `grok-build-public-artifacts` reports. That catches a truncated or swapped CDN copy. It is not a first-install integrity check: the metadata comes from the same artifact store as the file. If the CDN copy fails, the bucket copy has to pass the same size and MD5 check.
+4. **Before the file is made executable or run**, its SHA-256 must match the digest pinned in [`lib/grok-pins.json`](lib/grok-pins.json). That file is part of this repository, so the digest is already there on a first install. No pin, or a different digest: the download is deleted and never executed. A hash saved from a previous download does not stand in for the pin. `--force` does not skip it.
+5. The unpacked file must be a 64-bit **ELF executable for this CPU**, within a size cap. Only then is it run, and it must report exactly the requested version before it replaces anything. A failed install leaves your working copy untouched.
+6. The SHA-256 of every installed release is recorded (`~/.local/state/omarchy-grok-build/installed.json`). If the same version number later arrives with different bytes, the update is refused unless you pass `--force`. `--force` still cannot override step 4.
+7. Everything is user-level. Nothing runs as root. Nothing is piped into a shell. Your `.bashrc`, `.zshrc` and other shell files are not edited (Omarchy already has `~/.local/bin` on `PATH`, where the plugin links `grok` if nothing is there yet).
 
-**What it cannot do:** xAI publishes **no signatures and no checksum files** for Grok Build, so there is no vendor-signed digest to check. Steps 3–5 are the strongest verification the published artifacts allow; they protect against corruption, truncation and CDN-level tampering, not against xAI's own bucket being compromised. If you want Arch's signed-package chain instead, install Grok Build from Omarchy's package (*Install → AI → CLI → Grok Build*); the plugin will then just launch and monitor it.
+xAI does not publish a signature or a checksum file for the `grok` binary. The upstream install script downloads it and runs it. The bucket objects have no checksum sidecar. Step 4 is the check this plugin can do on a first install: compare the bytes to a digest that was reviewed into this repo, instead of trusting the download to name its own hash.
+
+The pin covers specific releases (currently 1.0.100 for Linux x86_64 and aarch64). A newer stable build is not installed until this plugin is updated with its digest. The bar can still say an update exists. If you want Arch's signed-package chain instead, install Grok Build from Omarchy's package (*Install → AI → CLI → Grok Build*); the plugin will then just launch and monitor it.
+
+### Updating the pinned digest
+
+`lib/grok-pins.json` maps `version → architecture → sha256`. To add a Grok Build release:
+
+1. Read the version from `https://x.ai/cli/stable`.
+2. Download `grok-<version>-linux-x86_64.gz` and `grok-<version>-linux-aarch64.gz` from `https://x.ai/cli/` (the same objects are in the public bucket `grok-build-public-artifacts`).
+3. Decompress each archive and hash the bytes with `sha256sum`. Do not run the file. Running it is not how the digest is learned.
+4. Optional cross-check, still without running it. The npm packages `@xai-official/grok-linux-x64` and `@xai-official/grok-linux-arm64` at that version contain `package/bin/grok.br`. Verify the tarball against the registry `dist.integrity` (sha512), decompress the brotli payload, and confirm the SHA-256 matches the file from step 3. npm signs that tarball integrity when the package is published. That is not a key held by this plugin and not a signature of the ELF, so the digest committed here remains the check a first install uses.
+5. Add the version under `versions`. Leave older versions in the file so installing one of those still verifies. Ship a plugin release.
+
+1.0.100 was pinned this way. The gzip MD5 matched the bucket metadata, the decompressed sizes matched the raw objects, both files are ELF for the named architecture, and both SHA-256 values matched the integrity-checked npm payloads.
 
 The plugin does not store or transmit secrets, keys or tokens, never opens `~/.grok/auth.json` (it only checks whether the file exists, to show "not signed in yet"), and has no telemetry.
 
@@ -248,6 +263,7 @@ manifest.json         plugin manifest (schemaVersion 1, bar-widget)
 BarWidget.qml         bar icon: status, click handling
 bin/omarchy-grok-build   CLI and interactive manager (bash)
 lib/grokfetch.py      verified install / update / check (Python standard library)
+lib/grok-pins.json    SHA-256 pins for grok binaries this plugin is willing to run
 lib/integrate.py      reversible menu, keybinding and hook edits
 lib/agents.py         reads Grok's local files: running/waiting agents, tokens, sessions, projects
 lib/jobs.py           quick dispatch: runs headless grok in the background, notifies

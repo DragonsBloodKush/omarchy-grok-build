@@ -9,20 +9,24 @@ job without running that script and without any shell pipe-to-shell step:
 
   * every request is HTTPS, and a redirect to anything but HTTPS is refused;
   * the artifact is fetched from the official download host (x.ai/cli) and its
-    MD5 and size are compared with the object metadata read from the *official
-    Google Cloud Storage bucket* behind it (a second, independent channel), so a
-    stale or tampered CDN copy, a truncated download or a swapped file is
-    rejected;
-  * the decompressed file must be an ELF executable for this machine and must
-    run and report exactly the version that was requested;
+    MD5 and size are compared with the object metadata read from the public
+    Google Cloud Storage bucket behind it, so a truncated or swapped CDN copy
+    is rejected. That metadata is not a first-install integrity check: it is
+    published by the same artifact store as the bytes;
+  * before the downloaded file is made executable or run, its SHA-256 must
+    match the digest pinned in grok-pins.json next to this file. A missing pin
+    or a mismatch is fatal. A digest saved from an earlier download is not
+    accepted in place of the pin. --force does not skip the pin;
+  * only after that match: the file must be an ELF executable for this machine,
+    and only then is it run, to confirm it reports the requested version;
   * a version already installed is never silently replaced by different bytes
     (the SHA-256 recorded at install time must match, unless --force);
   * nothing runs as root and nothing is written outside ~/.grok,
     ~/.local/state/omarchy-grok-build and an optional ~/.local/bin/grok link.
 
-What it cannot do: xAI publishes no signatures or checksum files, so there is
-no vendor-signed digest to verify against. The checks above are the strongest
-ones the published artifacts allow. See README.md ("Security").
+xAI publishes no signature and no checksum file for this binary (the upstream
+installer runs it after download; the bucket has no .sha256/.sig object). The
+pin in this repository is the first-install check. See README.md ("Security").
 
 The on-disk layout matches xAI's own installer (~/.grok/downloads/grok-<platform>
 and a relative ~/.grok/bin/grok symlink), so `grok update` keeps working.
@@ -35,6 +39,7 @@ import argparse
 import base64
 import gzip
 import hashlib
+import hmac
 import json
 import os
 import platform
@@ -215,6 +220,66 @@ def write_state(paths: Paths, data: dict) -> None:
 
 
 # --------------------------------------------------------------------------
+# Pinned digests (first-install integrity)
+# --------------------------------------------------------------------------
+def _pins_path() -> Path:
+    """The digest file trusted before any download.
+
+    GROKFETCH_TEST_PINS replaces it only together with GROKFETCH_TEST_LOOPBACK
+    (the offline test server). Any other environment keeps the file committed
+    next to this module, so a stray env var cannot point a real install at a
+    different pin.
+    """
+    override = os.environ.get("GROKFETCH_TEST_PINS")
+    if override and _TEST_HOSTS:
+        return Path(override)
+    return Path(__file__).resolve().parent / "grok-pins.json"
+
+
+def load_pins() -> dict:
+    path = _pins_path()
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise FetchError(f"pinned digests are missing or unreadable ({path.name})") from None
+    if not isinstance(data, dict) or data.get("algorithm") != "sha256":
+        raise FetchError("pinned digests must be a sha256 pin file")
+    versions = data.get("versions")
+    if not isinstance(versions, dict):
+        raise FetchError("pinned digests have no versions")
+    return versions
+
+
+def pinned_digest(version: str, tag: str) -> str | None:
+    """Return the pinned SHA-256 for version+platform, or None if that release is not pinned.
+
+    A present but malformed digest is an error (fail closed), not a miss.
+    """
+    entry = load_pins().get(version)
+    if entry is None:
+        return None
+    if not isinstance(entry, dict) or tag not in entry:
+        return None
+    digest = entry[tag]
+    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+        raise FetchError(f"pinned digest for {version} ({tag}) is malformed")
+    return digest
+
+
+def _require_pin(version: str, tag: str) -> str:
+    digest = pinned_digest(version, tag)
+    if digest is None:
+        raise FetchError(
+            f"Grok Build {version} ({tag}) has no SHA-256 pinned in this plugin, "
+            "so the downloaded file will not be run. "
+            "Bucket metadata and a digest saved from an earlier download are not "
+            "a first install check. Update this plugin when it pins that release "
+            "(see README, \"Updating the pinned digest\")."
+        )
+    return digest
+
+
+# --------------------------------------------------------------------------
 # Verification
 # --------------------------------------------------------------------------
 def gcs_object_meta(name: str) -> dict | None:
@@ -273,7 +338,7 @@ def _download(url: str, dest: Path, expect_size: int, expect_md5: str, show: boo
     if md5.hexdigest() != expect_md5:
         dest.unlink(missing_ok=True)
         raise FetchError("MD5 mismatch: the download does not match the official bucket metadata")
-    say(f"  verified size and MD5 against the official bucket ({time.monotonic() - started:.1f}s)")
+    say(f"  size and MD5 match the bucket metadata ({time.monotonic() - started:.1f}s)")
     return sha.hexdigest()
 
 
@@ -365,6 +430,10 @@ def install(channel: str, version: str | None, force: bool, link_local_bin: bool
         result["version"] = cur["version"]
         return result
 
+    # Fail before any download when this release is not pinned. The compare
+    # against the actual bytes happens again after the download, before exec.
+    pinned = _require_pin(target, tag)
+
     say(f"{'Updating' if cur['version'] else 'Installing'} Grok Build {target} ({tag})...")
     paths.downloads.mkdir(parents=True, exist_ok=True)
     paths.bin_dir.mkdir(parents=True, exist_ok=True)
@@ -400,6 +469,16 @@ def install(channel: str, version: str | None, force: bool, link_local_bin: bool
             shutil.copyfile(tmp_dl, tmp_bin)
             sha_bin = sha_dl
 
+        if not hmac.compare_digest(pinned, sha_bin):
+            raise FetchError(
+                f"Grok Build {target} ({tag}) does not match the SHA-256 pinned in this plugin. "
+                "The downloaded file was not run."
+            )
+        say("  SHA-256 matches the digest pinned in this plugin")
+
+        # A digest remembered from a previous download. Not a substitute for the
+        # pin above: that check has already passed. --force may replace a
+        # recorded digest; it cannot skip the pin.
         known = state.get("sha256", {}).get(target)
         if known and known != sha_bin and not force:
             raise FetchError(
@@ -428,7 +507,7 @@ def install(channel: str, version: str | None, force: bool, link_local_bin: bool
         "sha256": sha_map,
         "installedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "source": f"{PRIMARY_BASE}/{name}{suffix}",
-        "verified": "https; bucket md5+size; elf; version",
+        "verified": "https; bucket md5+size; pinned sha256; elf; version",
     })
     _write_cli_config(paths)
     _ensure_local_bin(paths, link_local_bin)
@@ -514,7 +593,7 @@ def main(argv: list[str] | None = None) -> int:
     i = sub.add_parser("install", help="install or update (idempotent)")
     i.add_argument("--channel", default="stable", choices=CHANNELS)
     i.add_argument("--version", help="install this exact version")
-    i.add_argument("--force", action="store_true", help="reinstall even if current / different hash")
+    i.add_argument("--force", action="store_true", help="reinstall even if current, or if the saved digest differs (does not skip the pinned SHA-256)")
     i.add_argument("--no-local-bin", action="store_true", help="do not create ~/.local/bin/grok")
     i.add_argument("--quiet", action="store_true")
 

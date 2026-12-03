@@ -4,6 +4,11 @@
 
 - Repository moved to https://github.com/dbk-omarchy/omarchy-grok-build. The old DragonsBloodKush URL redirects. Plugin id is unchanged (`dragonsbloodkush.grok-build`), so existing installs keep updating.
 
+## 0.4.2
+
+- **A new Grok Build download is checked against a pinned SHA-256 before it is run.** The digest lives in `lib/grok-pins.json`, which ships with this plugin, so it exists before the first install. Bucket metadata and a hash saved from an earlier download are not that check. If the pin is missing or the bytes differ, the file is discarded and never executed. `--force` does not skip it. xAI does not publish a signature or a checksum file for this binary; see README, "Updating the pinned digest", for how a new release is added. The current pin is Grok Build 1.0.100 for Linux x86_64 and aarch64.
+- **Background jobs keep a bounded amount of output.** Headless stdout is capped at 4 MiB (a prefix). stderr keeps the last 256 KiB. On failure the message is a short tail read from the end of that file, not the whole file loaded into memory.
+
 ## 0.4.1
 
 - Plugin id is now `dragonsbloodkush.grok-build` (was `puna1.grok-build`); author and copyright holder are Brent Norris. Install from the public repo: `omarchy plugin add https://github.com/DragonsBloodKush/omarchy-grok-build --enable`.

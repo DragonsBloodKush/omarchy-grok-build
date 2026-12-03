@@ -83,6 +83,9 @@ if command -v shellcheck >/dev/null; then
   expect "shellcheck tests/run.sh" shellcheck -x -e SC2154 "$T/run.sh"
 else skp "shellcheck not installed"; fi
 expect "python compiles" python3 -m py_compile "$ROOT/lib/grokfetch.py" "$ROOT/lib/integrate.py" "$ROOT/lib/agents.py" "$ROOT/lib/jobs.py" "$T/fake_server.py" "$T/lua_check.py" "$T/fake_grok_headless.py"
+expect "committed pin file is sha256 for both Linux arches of 1.0.100" bash -c "jq -e '.algorithm == \"sha256\" and (.versions[\"1.0.100\"][\"linux-x86_64\"] | test(\"^[0-9a-f]{64}$\")) and (.versions[\"1.0.100\"][\"linux-aarch64\"] | test(\"^[0-9a-f]{64}$\"))' '$ROOT/lib/grok-pins.json' >/dev/null"
+printf '%s\n' '{"algorithm":"sha256","versions":{"9.9.9":{"linux-x86_64":"0000000000000000000000000000000000000000000000000000000000000000"}}}' >"$WORK/evil-pins.json"
+expect "a pin path in the environment is ignored unless the loopback test flag is set" env -u GROKFETCH_TEST_LOOPBACK GROKFETCH_TEST_PINS="$WORK/evil-pins.json" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import grokfetch; p = grokfetch._pins_path(); assert p.name == "grok-pins.json" and "evil" not in str(p), p' "$ROOT/lib"
 expect "jobs.py never passes always-approve / bypassPermissions" bash -c "! grep -nE '\"--always-approve\"|\"--yolo\"|\"bypassPermissions\"' '$ROOT/lib/jobs.py' '$ROOT/bin/omarchy-grok-build'"
 expect "manifest.json is valid JSON" jq -e . "$ROOT/manifest.json"
 expect "no symlinks in the repository" bash -c "[[ -z \$(find '$ROOT' -name .git -prune -o -type l -print -quit) ]]"
@@ -201,8 +204,25 @@ section "installer: loopback HTTPS server, compiled fake grok (offline)"
 mkdir -p "$WORK/srv" "$WORK/certs"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=localhost" \
   -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" -keyout "$WORK/certs/k.pem" -out "$WORK/certs/c.pem" >/dev/null 2>&1
+write_pins() { # SHA-256 of every fake ELF in the test server dir, without running it
+  python3 - "$WORK/pins.json" "$WORK/srv" <<'PY'
+import gzip, hashlib, json, sys
+from pathlib import Path
+dest, srv = sys.argv[1], Path(sys.argv[2])
+versions = {}
+prefix, suffix = "grok-", "-linux-x86_64.gz"
+for gz in sorted(srv.glob(prefix + "*" + suffix)):
+    ver = gz.name[len(prefix):-len(suffix)]
+    digest = hashlib.sha256()
+    with gzip.open(gz, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    versions[ver] = {"linux-x86_64": digest.hexdigest()}
+Path(dest).write_text(json.dumps({"algorithm": "sha256", "versions": versions}, indent=2) + "\n")
+PY
+}
 build_fake() { # version dir [tag]
-  gcc -DFAKE_VERSION="\"$1\"" -DFAKE_TAG="\"${3:-testbuild}\"" -o "$2/grok-$1-linux-x86_64" "$T/fake_grok.c" && gzip -kf "$2/grok-$1-linux-x86_64" && rm "$2/grok-$1-linux-x86_64"
+  gcc -DFAKE_VERSION="\"$1\"" -DFAKE_TAG="\"${3:-testbuild}\"" -o "$2/grok-$1-linux-x86_64" "$T/fake_grok.c" && gzip -kf "$2/grok-$1-linux-x86_64" && rm "$2/grok-$1-linux-x86_64" && write_pins
 }
 build_fake 9.9.9 "$WORK/srv"
 echo 9.9.9 >"$WORK/srv/stable"
@@ -222,6 +242,7 @@ net_env() {
   export GROKFETCH_TEST_PRIMARY="https://127.0.0.1:$PORT/cli"
   export GROKFETCH_TEST_GCS_DOWNLOAD="https://127.0.0.1:$PORT/bucket/cli"
   export GROKFETCH_TEST_GCS_META="https://127.0.0.1:$PORT/storage/v1/b/bucket/o"
+  export GROKFETCH_TEST_PINS="$WORK/pins.json"
 }
 FETCH() { python3 "$ROOT/lib/grokfetch.py" "$@"; }
 
@@ -233,7 +254,7 @@ expect "binary runs and reports 9.9.9" bash -c "[[ \$('$HOME/.grok/bin/grok' --v
 expect "layout matches xAI's: relative link into ~/.grok/downloads" bash -c "[[ \$(readlink '$HOME/.grok/bin/grok') == ../downloads/grok-linux-x86_64 ]]"
 expect "the .local/bin/grok link is created (Omarchy puts that folder on PATH)" bash -c "[[ \$(readlink '$HOME/.local/bin/grok') == '$HOME/.grok/bin/grok' ]]"
 expect "no shell rc file was touched or created" bash -c "! ls '$HOME'/.bashrc '$HOME'/.zshrc '$HOME'/.profile '$HOME'/.bash_profile 2>/dev/null"
-expect "state records the sha256 and verification note" bash -c "jq -e '.sha256[\"9.9.9\"] | length == 64' '$HOME/.local/state/omarchy-grok-build/installed.json'"
+expect "state records the sha256 and the pinned-digest verification" bash -c "jq -e '.sha256[\"9.9.9\"] | length == 64' '$HOME/.local/state/omarchy-grok-build/installed.json' && jq -e '.verified | test(\"pinned sha256\")' '$HOME/.local/state/omarchy-grok-build/installed.json'"
 expect "no temp files left in downloads" bash -c "[[ -z \$(ls -A '$HOME/.grok/downloads' | grep -v '^grok-linux') ]]"
 S1=$(stat -c '%i:%Y' "$HOME/.grok/downloads/grok-linux-x86_64")
 expect "second run is a no-op (idempotent)" bash -c "FETCH() { python3 '$ROOT/lib/grokfetch.py' \"\$@\"; }; FETCH install 2>&1 | grep -q 'already installed'"
@@ -283,10 +304,50 @@ net_env
 start_server good
 FETCH install >/dev/null 2>&1                                  # installs 9.9.11, records its SHA-256
 FETCH install --version 9.9.10 --force >/dev/null 2>&1         # user steps back to an older release
-build_fake 9.9.11 "$WORK/srv" rebuilt                          # server now serves different bytes for 9.9.11
-expect_fail "update to a version whose bytes differ from the recorded SHA-256 is refused" FETCH install
+build_fake 9.9.11 "$WORK/srv" rebuilt                          # server now serves different bytes for 9.9.11; pin tracks the new bytes
+OUT=$(FETCH install 2>&1 || true)
+expect "update to a version whose bytes differ from the recorded SHA-256 is refused" bash -c "grep -q 'different SHA-256' <<<\"\$1\"" _ "$OUT"
 expect "refusal left the older working binary in place" bash -c "[[ \$('$HOME/.grok/bin/grok' --version) == *9.9.10* ]]"
 build_fake 9.9.11 "$WORK/srv"                                  # restore original bytes
+
+# first install: bucket MD5 and a previously saved digest are not integrity
+build_fake 9.9.12 "$WORK/srv"
+echo 9.9.12 >"$WORK/srv/stable"
+HASH12=$(jq -r '.versions["9.9.12"]["linux-x86_64"]' "$WORK/pins.json")
+python3 - "$WORK/pins.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+data["versions"].pop("9.9.12", None)
+json.dump(data, open(path, "w"))
+PY
+new_home unpinned
+net_env
+start_server good
+mkdir -p "$HOME/.local/state/omarchy-grok-build"
+jq -n --arg h "$HASH12" '{sha256: {"9.9.12": $h}}' >"$HOME/.local/state/omarchy-grok-build/installed.json"
+rm -f "$WORK/ran-unpinned"
+OUT=$(FAKE_GROK_RAN="$WORK/ran-unpinned" FETCH install 2>&1 || true)
+expect "first install without a pinned digest is refused" bash -c "grep -q 'no SHA-256 pinned' <<<\"\$1\" && grep -q 'will not be run' <<<\"\$1\"" _ "$OUT"
+expect "a saved digest is not first-install integrity, and the file is never executed" bash -c "[[ ! -e '$WORK/ran-unpinned' && ! -e '$HOME/.grok/bin/grok' ]]"
+python3 - "$WORK/pins.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+data = json.load(open(path))
+data["versions"]["9.9.12"] = {"linux-x86_64": "0" * 64}
+json.dump(data, open(path, "w"))
+PY
+rm -f "$WORK/ran-mismatch"
+OUT=$(FAKE_GROK_RAN="$WORK/ran-mismatch" FETCH install 2>&1 || true)
+expect "bucket MD5 is not enough: a different SHA-256 than the pin is refused" bash -c "grep -q 'does not match the SHA-256 pinned' <<<\"\$1\" && grep -q 'was not run' <<<\"\$1\"" _ "$OUT"
+expect "the mismatched download is never executed" bash -c "[[ ! -e '$WORK/ran-mismatch' && ! -e '$HOME/.grok/bin/grok' ]]"
+OUT=$(FAKE_GROK_RAN="$WORK/ran-mismatch" FETCH install --force 2>&1 || true)
+expect "--force does not skip the pinned digest and still does not run the file" bash -c "grep -q 'was not run' <<<\"\$1\" && [[ ! -e '$WORK/ran-mismatch' ]]" _ "$OUT"
+write_pins
+rm -f "$WORK/ran-ok"
+OUT=$(FAKE_GROK_RAN="$WORK/ran-ok" FETCH install 2>&1 || true)
+expect "a matching pin is accepted before the binary is run" bash -c "grep -q 'SHA-256 matches the digest pinned' <<<\"\$1\" && [[ -s '$WORK/ran-ok' ]]" _ "$OUT"
+expect "and the installed binary reports 9.9.12" bash -c "[[ \$('$HOME/.grok/bin/grok' --version) == *9.9.12* ]]"
 
 # transport rules
 expect_fail "plain http is refused (no fallback to it either)" env GROKFETCH_TEST_PRIMARY="http://127.0.0.1:$PORT/cli" GROKFETCH_TEST_GCS_DOWNLOAD="http://127.0.0.1:$PORT/bucket/cli" python3 "$ROOT/lib/grokfetch.py" latest
@@ -297,16 +358,20 @@ python3 - "$WORK/srv/grok-8.8.8-linux-x86_64.gz" <<'PY'
 import gzip, sys
 open(sys.argv[1], "wb").write(gzip.compress(b"#!/bin/sh\necho not elf\n"))
 PY
+write_pins
 new_home notelf
 net_env
 start_server good
-expect_fail "a non-ELF payload is refused even with a matching MD5" python3 "$ROOT/lib/grokfetch.py" install --version 8.8.8
+OUT=$(python3 "$ROOT/lib/grokfetch.py" install --version 8.8.8 2>&1 || true)
+expect "a non-ELF payload is refused even with a matching MD5 and pin" bash -c "grep -q 'not a 64-bit little-endian ELF' <<<\"\$1\"" _ "$OUT"
 expect "no half-installed state after the refusal" bash -c "[[ ! -e '$HOME/.grok/bin/grok' ]]"
 build_fake 7.7.7 "$WORK/srv"
 mv "$WORK/srv/grok-7.7.7-linux-x86_64.gz" "$WORK/srv/grok-7.7.8-linux-x86_64.gz"
+write_pins
 new_home wrongver
 net_env
-expect_fail "binary reporting a different version than requested is refused" python3 "$ROOT/lib/grokfetch.py" install --version 7.7.8
+OUT=$(python3 "$ROOT/lib/grokfetch.py" install --version 7.7.8 2>&1 || true)
+expect "binary reporting a different version than requested is refused after the pin matches" bash -c "grep -q 'binary reports version' <<<\"\$1\"" _ "$OUT"
 
 section "CLI behaviour with stubs"
 new_home cli
@@ -577,6 +642,47 @@ rm -f "$HOME/.config/omarchy-grok-build/config"
 CLI dispatch --task "please FAIL" --dir "$HOME/Code/alpha" --mode read >/dev/null 2>&1
 J=$(last_job); ST=$(wait_job "$J")
 expect "a failing run: status failed, critical notification with Grok's error" bash -c "[[ '$ST' == failed ]] && grep -q '\[critical\] \[Grok task failed: alpha\] \[Couldn.t start session: simulated failure\]' '$STUB_LOG'"
+
+cat >"$WORK/check_tail.py" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import jobs
+p = Path(sys.argv[2])
+p.write_bytes(b"HEAD-ONLY\n" + (b"x" * (5 * 1024 * 1024)) + b"\nend-line-one\nend-line-two\n")
+text = jobs._tail(p, lines=2)
+assert text == "end-line-one\nend-line-two", text
+raw = jobs._read_tail(p, jobs.TAIL_BYTES)
+assert "HEAD-ONLY" not in raw
+assert len(raw.encode()) <= jobs.TAIL_BYTES
+PY
+expect "failure handling reads a short tail of a large stderr, not the head" python3 "$WORK/check_tail.py" "$P/lib" "$WORK/big-stderr.log"
+
+: >"$STUB_LOG"
+CLI dispatch --task "please HUGE" --dir "$HOME/Code/alpha" --mode read >/dev/null 2>&1
+J=$(last_job); ST=$(wait_job "$J")
+cat >"$WORK/check_huge.py" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import jobs
+jd = Path(sys.argv[2])
+out = (jd / "result.json").stat().st_size
+err = (jd / "stderr.log").stat().st_size
+assert out == jobs.MAX_STDOUT_BYTES, out
+assert err == jobs.MAX_STDERR_BYTES, err
+stderr = (jd / "stderr.log").read_bytes()
+assert b"HEAD-MARKER" not in stderr, "stderr kept the head as well as the tail"
+assert b"TAIL-MARKER unique-failure-tail" in stderr
+md = (jd / "result.md").read_text()
+assert "TAIL-MARKER unique-failure-tail" in md
+assert "HEAD-MARKER" not in md
+job = json.loads((jd / "job.json").read_text())
+assert job.get("status") == "failed", job.get("status")
+assert job.get("outputTruncated") is True
+PY
+expect "huge job output is capped and the failure text is the stderr tail" python3 "$WORK/check_huge.py" "$P/lib" "$HOME/.local/state/omarchy-grok-build/jobs/$J"
+expect "huge job status is failed" test "$ST" = "failed"
 
 : >"$STUB_LOG"
 CLI dispatch --task "please PERMISSION" --dir "$HOME/Code/alpha" --mode worktree >/dev/null 2>&1

@@ -1,0 +1,10 @@
+{
+  "algorithm": "sha256",
+  "note": "SHA-256 of the official Linux grok ELF (decompressed bytes of https://x.ai/cli/grok-<version>-linux-<arch>, the same object as in the public bucket grok-build-public-artifacts). Hashed with sha256sum. The binary is not executed to produce the digest. How to add a release: README, Updating the pinned digest.",
+  "versions": {
+    "1.0.100": {
+      "linux-x86_64": "0d124621fd4e6fa9267fb9983779c037d9df0a4b47b0acc23724c9cae5924cba",
+      "linux-aarch64": "a23eaf7042b7858cecd01435e08e8bf5ffcfffc2e05325e68e2c9bfa10a111bd"
+    }
+  }
+}
