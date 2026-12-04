@@ -711,6 +711,56 @@ expect "jobs.py cancel stops a running job" python3 "$P/lib/jobs.py" cancel "$J"
 ST=$(wait_job "$J")
 expect "...which ends as failed (cancelled), not lost" test "$ST" = "failed"
 
+# A grandchild that inherits the pipes used to block the output readers forever,
+# so the job stayed "running". The child sleeps 120s; the job must finish much sooner.
+wait_terminal() { # id; sets TERMINAL_STATUS and ELAPSED in this shell
+  local start now st
+  start=$(date +%s)
+  st=starting
+  for _ in $(seq 1 40); do
+    st=$(python3 "$P/lib/jobs.py" show "$1" | jq -r .status)
+    [[ $st != running && $st != starting ]] && break
+    sleep 0.5
+  done
+  now=$(date +%s)
+  ELAPSED=$((now - start))
+  TERMINAL_STATUS=$st
+}
+stop_child() {
+  local p
+  [[ -f $1 ]] || return 0
+  p=$(cat "$1" 2>/dev/null || true)
+  [[ -n $p ]] && kill -9 "$p" 2>/dev/null || true
+}
+export FAKE_GROK_CHILD_PID="$WORK/hold-child"
+rm -f "$FAKE_GROK_CHILD_PID"
+CLI dispatch --task "please HOLDPIPE" --dir "$HOME/Code/alpha" --mode read >/dev/null 2>&1
+J=$(last_job)
+wait_terminal "$J"
+expect "a child holding the output pipes cannot keep the job running" bash -c "[[ '$TERMINAL_STATUS' == done && $ELAPSED -lt 20 ]]"
+CHILD=$(cat "$FAKE_GROK_CHILD_PID" 2>/dev/null || true)
+expect "that child was stopped with the process group" bash -c "[[ -n '$CHILD' ]] && ! kill -0 '$CHILD' 2>/dev/null"
+stop_child "$FAKE_GROK_CHILD_PID"
+
+rm -f "$FAKE_GROK_CHILD_PID"
+CLI dispatch --task "please HOLDSESSION" --dir "$HOME/Code/alpha" --mode read >/dev/null 2>&1
+J=$(last_job)
+wait_terminal "$J"
+CHILD=$(cat "$FAKE_GROK_CHILD_PID" 2>/dev/null || true)
+expect "a grandchild that left the process group still cannot hold the job open" bash -c "[[ '$TERMINAL_STATUS' == done && $ELAPSED -lt 20 ]]"
+expect "that grandchild was not in the group, so it was still alive" bash -c "[[ -n '$CHILD' ]] && kill -0 '$CHILD' 2>/dev/null"
+stop_child "$FAKE_GROK_CHILD_PID"
+
+rm -f "$FAKE_GROK_CHILD_PID"
+OMARCHY_GROK_BUILD_TIMEOUT_SECONDS=1 CLI dispatch --task "please HOLDTIMEOUT" --dir "$HOME/Code/alpha" --mode read >/dev/null 2>&1
+J=$(last_job)
+wait_terminal "$J"
+CHILD=$(cat "$FAKE_GROK_CHILD_PID" 2>/dev/null || true)
+expect "when the deadline expires, a pipe-holding child still ends as timed out" bash -c "[[ '$TERMINAL_STATUS' == timeout && $ELAPSED -lt 20 ]]"
+expect "the timed-out run stopped that child with the process group" bash -c "[[ -n '$CHILD' ]] && ! kill -0 '$CHILD' 2>/dev/null"
+stop_child "$FAKE_GROK_CHILD_PID"
+unset FAKE_GROK_CHILD_PID
+
 export STUB_NO_ACTIONS=1; : >"$STUB_LOG"
 CLI dispatch --task "older omarchy" --dir "$HOME/Code/alpha" --mode read >/dev/null 2>&1
 J=$(last_job); wait_job "$J" >/dev/null

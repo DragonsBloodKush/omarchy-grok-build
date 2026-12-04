@@ -54,6 +54,45 @@ def on_int(*_):
     sys.exit(130)
 signal.signal(signal.SIGINT, on_int)
 
+def hold_pipes(new_session=False):
+    """Child keeps grok's stdout and stderr open long after this process exits.
+
+    Stays in grok's process group unless new_session is set. Ignores SIGINT and
+    SIGTERM so only a group SIGKILL, or an explicit kill of this pid, stops it.
+    """
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if pid == 0:
+        if new_session:
+            os.setsid()
+        os.dup(1)
+        os.dup(2)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        time.sleep(120)
+        os._exit(0)
+    pidfile = os.environ.get("FAKE_GROK_CHILD_PID")
+    if pidfile:
+        with open(pidfile, "w") as fh:
+            fh.write(str(pid))
+    return pid
+
+if "HOLDPIPE" in prompt:
+    result()
+    hold_pipes()
+    os._exit(0)
+if "HOLDSESSION" in prompt:
+    # Left the process group, so killing the group does not close the pipes.
+    result()
+    hold_pipes(new_session=True)
+    os._exit(0)
+if "HOLDTIMEOUT" in prompt:
+    hold_pipes()
+    for _ in range(1200):
+        time.sleep(0.1)
+    result()
+    sys.exit(0)
 if "HUGE" in prompt:
     # More than the job output caps: stdout prefix is kept, stderr only the tail.
     out = sys.stdout.buffer

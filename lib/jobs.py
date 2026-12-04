@@ -9,8 +9,11 @@
 
 Each job lives in ~/.local/state/omarchy-grok-build/jobs/<id>/ (mode 0700):
 job.json, prompt.txt, result.json (Grok's --output-format json, at most 4 MiB),
-result.md, stderr.log (at most 256 KiB, the tail). Nothing is sent anywhere
-except by Grok itself.
+result.md, stderr.log (at most 256 KiB, the tail). The run is its own process
+group. After grok exits, or when the time limit is up, waiting for the output
+pipes is bounded, and a child that still holds them is stopped with the group.
+The task is then recorded as done, failed, or timed out. Nothing is sent
+anywhere except by Grok itself.
 
 Permission modes (Grok's own, verified in its source and bundled docs: in a
 headless run "a tool call that needs approval is refused unless you pass
@@ -48,6 +51,7 @@ import json
 import os
 import re
 import secrets
+import select
 import shutil
 import signal
 import subprocess
@@ -77,6 +81,14 @@ MAX_TASK = 32 * 1024
 MAX_STDOUT_BYTES = 4 * 1024 * 1024
 MAX_STDERR_BYTES = 256 * 1024
 TAIL_BYTES = 8 * 1024
+# How long the output readers may block after grok itself has exited. A
+# grandchild that inherited the pipes must not keep the job marked running.
+CAPTURE_SHUTDOWN_SECONDS = 3
+CAPTURE_POLL_SECONDS = 0.2
+# Grok writes its result and exits on SIGINT. Give it that long, then stop
+# the whole process group. The wait after SIGKILL is bounded too.
+SIGINT_GRACE_SECONDS = 30
+LEADER_KILL_WAIT_SECONDS = 5
 
 
 def _write_json(path: Path, data: dict) -> None:
@@ -214,18 +226,38 @@ def _write_limited(path: Path, data: bytes) -> None:
         fh.write(data)
 
 
-def _drain_prefix(src, dest: Path, limit: int) -> bool:
+def _read_chunk(fd: int, stop: threading.Event):
+    """One pipe read. b'' is EOF. None means `stop` was set before another byte."""
+    while not stop.is_set():
+        try:
+            ready, _, _ = select.select([fd], [], [], CAPTURE_POLL_SECONDS)
+        except (ValueError, OSError):
+            return b""
+        if not ready:
+            continue
+        try:
+            return os.read(fd, 1 << 16)
+        except BlockingIOError:
+            continue
+        except OSError:
+            return b""
+    return None
+
+
+def _drain_prefix(src, dest: Path, limit: int, stop: threading.Event) -> bool:
     """Copy src to dest, keeping at most `limit` bytes. Further bytes are discarded.
 
-    Returns True when output was truncated. The pipe is drained either way so
-    the child does not block on a full pipe.
+    Returns True when output was truncated. Reads are polled so `stop` bounds
+    the wait when a descendant still holds the write end. While the run is
+    going, the pipe is still drained, so the child does not block on a full pipe.
     """
     kept = 0
     truncated = False
+    raw = src.fileno()
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as fh:
         while True:
-            chunk = src.read(1 << 16)
+            chunk = _read_chunk(raw, stop)
             if not chunk:
                 break
             if kept >= limit:
@@ -242,12 +274,13 @@ def _drain_prefix(src, dest: Path, limit: int) -> bool:
     return truncated
 
 
-def _drain_tail(src, dest: Path, limit: int) -> bool:
+def _drain_tail(src, dest: Path, limit: int, stop: threading.Event) -> bool:
     """Keep only the last `limit` bytes of src and write them to dest."""
     buf = bytearray()
     truncated = False
+    raw = src.fileno()
     while True:
-        chunk = src.read(1 << 16)
+        chunk = _read_chunk(raw, stop)
         if not chunk:
             break
         if len(buf) + len(chunk) > limit:
@@ -257,6 +290,56 @@ def _drain_tail(src, dest: Path, limit: int) -> bool:
             del buf[: len(buf) - limit]
     _write_limited(dest, bytes(buf))
     return truncated
+
+
+def _signal_group(pgid: int, sig: int) -> None:
+    """Signal the grok process group. The runner is in a different session.
+
+    killpg(0) would hit the caller's own group, so a non-positive id is ignored.
+    A missing group is ignored too: falling back to kill(pid) could hit a recycled pid.
+    """
+    if isinstance(pgid, bool) or not isinstance(pgid, int) or pgid <= 1:
+        return
+    try:
+        os.killpg(pgid, sig)
+    except OSError:
+        pass
+
+
+def _interrupt(pid: int) -> None:
+    """SIGINT the group when pid leads it (the run we started), else just that process."""
+    try:
+        pgid = os.getpgid(pid)
+    except OSError:
+        return
+    if pgid == pid:
+        _signal_group(pgid, signal.SIGINT)
+        return
+    try:
+        os.kill(pid, signal.SIGINT)
+    except OSError:
+        pass
+
+
+def _join_threads(threads: list[threading.Thread], timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if all(not thread.is_alive() for thread in threads):
+            return True
+        slice_s = min(0.05, max(0.0, deadline - time.monotonic()))
+        for thread in threads:
+            thread.join(slice_s)
+    return all(not thread.is_alive() for thread in threads)
+
+
+def _finish_capture(pgid: int, stop: threading.Event, threads: list[threading.Thread]) -> None:
+    """Stop waiting for pipes. Bound the wait, then stop descendants still in the group."""
+    if _join_threads(threads, CAPTURE_SHUTDOWN_SECONDS):
+        stop.set()
+        return
+    _signal_group(pgid, signal.SIGKILL)
+    stop.set()
+    _join_threads(threads, CAPTURE_SHUTDOWN_SECONDS)
 
 
 def _read_tail(path: Path, max_bytes: int) -> str:
@@ -346,31 +429,36 @@ def run(jd: Path) -> int:
     env.pop("NO_COLOR", None)
     started = time.time()
     timed_out = False
+    rc = None
     try:
         proc = subprocess.Popen(
             cmd, cwd=job["dir"], stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+            start_new_session=True,  # own process group, so a child can be stopped with it
         )
     except OSError as exc:
         return _give_up(jd, job, f"could not start grok: {exc.strerror or exc}")
+    pgid = proc.pid
     capture = {"stdout": False, "stderr": False}
+    stop = threading.Event()
 
     def _capture_stdout() -> None:
         try:
-            capture["stdout"] = _drain_prefix(proc.stdout, jd / "result.json", MAX_STDOUT_BYTES)
+            capture["stdout"] = _drain_prefix(proc.stdout, jd / "result.json", MAX_STDOUT_BYTES, stop)
         finally:
             if proc.stdout:
                 proc.stdout.close()
 
     def _capture_stderr() -> None:
         try:
-            capture["stderr"] = _drain_tail(proc.stderr, jd / "stderr.log", MAX_STDERR_BYTES)
+            capture["stderr"] = _drain_tail(proc.stderr, jd / "stderr.log", MAX_STDERR_BYTES, stop)
         finally:
             if proc.stderr:
                 proc.stderr.close()
 
-    t_out = threading.Thread(target=_capture_stdout, name="job-stdout")
-    t_err = threading.Thread(target=_capture_stderr, name="job-stderr")
+    t_out = threading.Thread(target=_capture_stdout, name="job-stdout", daemon=True)
+    t_err = threading.Thread(target=_capture_stderr, name="job-stderr", daemon=True)
+    threads = [t_out, t_err]
     t_out.start()
     t_err.start()
     job["grokPid"] = proc.pid
@@ -380,15 +468,20 @@ def run(jd: Path) -> int:
             rc = proc.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
             timed_out = True
-            proc.send_signal(signal.SIGINT)  # Grok writes its result and exits on SIGINT
+            _signal_group(pgid, signal.SIGINT)  # the group, as Ctrl+C would; Grok flushes and exits
             try:
-                rc = proc.wait(timeout=30)
+                rc = proc.wait(timeout=SIGINT_GRACE_SECONDS)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                rc = proc.wait()
+                _signal_group(pgid, signal.SIGKILL)
+                try:
+                    rc = proc.wait(timeout=LEADER_KILL_WAIT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    rc = None
     finally:
-        t_out.join()
-        t_err.join()
+        # Readers block until every holder of the pipe closes it. A grandchild
+        # that inherited stdout/stderr would make an unbounded join() sit here
+        # forever, and the job would stay "running" past the deadline.
+        _finish_capture(pgid, stop, threads)
     if capture["stdout"] or capture["stderr"]:
         job["outputTruncated"] = True
     result = agents.read_json(jd / "result.json")
@@ -418,6 +511,9 @@ def run(jd: Path) -> int:
     })
     if isinstance(result.get("sessionId"), str) and agents.SAFE_ID.match(result["sessionId"]):
         job["sessionId"] = result["sessionId"]
+    # Record the terminal state before the longer result write, so a failure
+    # there cannot leave the job marked running after the deadline.
+    _write_json(jd / "job.json", job)
     if status == "needs-approval":
         status_line = f"Stopped: needed approval for {needed} (exit {rc}, {job['durationSeconds']}s)"
         hint = (
@@ -443,7 +539,6 @@ def run(jd: Path) -> int:
     fd = os.open(jd / "result.md", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:
         fh.write("\n".join(md) + "\n")
-    _write_json(jd / "job.json", job)
     if status == "done":
         notify(job, f"Grok finished: {job['project']}", text or "Done.", "normal")
     elif status == "timeout":
@@ -497,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
         job = load(args.job_id)
         pid = job.get("grokPid")
         if job.get("status") == "running" and agents.pid_alive(pid) and agents.pid_is(pid, "grok"):
-            os.kill(pid, signal.SIGINT)
+            _interrupt(pid)
             print("cancelling")
             return 0
         print("not running")
